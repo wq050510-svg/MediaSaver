@@ -7,7 +7,7 @@
 1. **UI & Architecture**: Kotlin + Jetpack Compose (Material 3, Edge-to-Edge, System Light/Dark Theme) + Room + Jetpack DataStore Preferences + WorkManager + Coil.
 2. **Python Dual-Engine (Chaquopy)**:
    - Chaquopy Gradle plugin with Python 3.12 (`arm64-v8a` only).
-   - Embedded pip packages: `yt-dlp`, `gallery-dl`, `requests`.
+   - Embedded pip packages: `yt-dlp`, `gallery-dl`, `requests`, `PySocks`.
 3. **FFmpeg Integration (Android 10+ W^X Compliant)**:
    - NEVER execute binaries located in `filesDir` or `cacheDir`.
    - Place `libffmpeg.so` under `app/src/main/jniLibs/arm64-v8a/libffmpeg.so`.

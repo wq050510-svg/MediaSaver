@@ -1,0 +1,31 @@
+name: Bug 反馈 (Bug Report)
+description: 反馈链接解析失败、下载异常、代理分流或相册保存问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 涉及平台
+      options:
+        - 抖音 (Douyin)
+        - 哔哩哔哩 (Bilibili)
+        - X (Twitter)
+        - Instagram
+        - 应用本身 / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      description: 描述问题现象及复现步骤（请勿提交个人 Cookie 或私密代理信息）。
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 设备与系统版本
+      placeholder: 例如：Android 15 / arm64-v8a / 是否内置 libffmpeg.so
+    validations:
+      required: true

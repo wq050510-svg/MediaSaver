@@ -64,7 +64,16 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.12"
-        buildPython("C:/Program Files/Python312/python.exe")
+        val configuredPython = (findProperty("chaquopy.buildPython") as String?)
+            ?.takeIf { it.isNotBlank() }
+            ?: System.getenv("CHAQUOPY_BUILD_PYTHON")?.takeIf { it.isNotBlank() }
+            ?: listOf(
+                "C:/Program Files/Python312/python.exe",
+                "C:/Python312/python.exe"
+            ).firstOrNull { file(it).exists() }
+        if (configuredPython != null) {
+            buildPython(configuredPython)
+        }
 
         pip {
             install("yt-dlp")
