@@ -24,22 +24,24 @@
 app/src/main/java/com/personal/mediasaver/
 ├── data/
 │   ├── local/        # Room database (DownloadHistoryEntity, DAO), DataStore (Proxy & App Settings)
-│   └── engine/       # Chaquopy Kotlin-to-Python bridge (MediaEngineBridge), MediaStoreExporter
+│   └── engine/       # Chaquopy Kotlin-to-Python bridge (MediaEngineBridge), MediaStoreExporter (FileProvider API 24-28)
 ├── domain/
-│   ├── model/        # Platform, MediaType, MediaItemType, ParsedMedia, MediaItem, DownloadTask, EngineHealth
-│   └── sanitizer/    # UrlSanitizer (dirty share text URL extraction, platform detection, tracking param removal)
-├── worker/           # DownloadWorker (WorkManager foreground notification download & gallery export)
+│   ├── model/        # Platform, MediaType (incl. AUDIO), MediaItemType, ParsedMedia, MediaItem, DownloadTask, EngineHealth
+│   └── sanitizer/    # UrlSanitizer (RFC3986 extraction, SSRF private-IP blocking), ErrorSanitizer (credential redaction)
+├── worker/           # DownloadWorker (Expedited foreground notification, CONFLATED Channel progress, PyCancelToken)
 └── ui/
+    ├── common/       # MediaSaverRoot, ClipboardUtils (sensitive clip aware)
     ├── theme/        # Material 3 Edge-to-Edge dynamic/dark/light theme
     ├── share/        # Transparent ShareReceiverActivity + ModalBottomSheet parse preview & selection
-    ├── main/         # MainActivity & HomeScreen (clipboard auto-detect/paste bar + filterable history list)
-    └── settings/     # Split-tunnel proxy config, engine versions & FFmpeg status
+    ├── main/         # MainActivity & HomeScreen (window-focus clipboard detect + filterable history list)
+    └── settings/     # Split-tunnel proxy config (masked credentials), engine versions & FFmpeg status
 
 app/src/main/python/
-├── router.py          # Unified Kotlin entry point: health_check(), parse(), download()
-├── ytdlp_adapter.py   # yt-dlp wrapper (parse, download with progress callback, FFmpeg muxing)
-├── gallery_adapter.py # gallery-dl wrapper (carousels, mixed image/video posts)
-└── douyin_note.py     # Lightweight Douyin /note/ image-text parser (HD images + background audio with cookies)
+├── common.py          # Shared SSRF guard, credential redaction, Retry session, atomic .part downloader, explicit MIME map
+├── router.py          # Unified Kotlin entry point: health_check(), parse(), download() + fallback cleanup & FFmpeg probe
+├── ytdlp_adapter.py   # yt-dlp wrapper (parse, cancel hook, playlist_items, FFmpeg muxing)
+├── gallery_adapter.py # gallery-dl wrapper (_GDL_LOCK mutex, image-range cap, HLS handoff)
+└── douyin_note.py     # Lightweight Douyin /note/ parser (5MB bounded HTML, JSONDecoder.raw_decode, Live Photo)
 ```
 
 ## Python -> Kotlin JSON Data Contract
@@ -50,13 +52,17 @@ All Python endpoints return a JSON string with this schema:
   "platform": "DOUYIN | BILIBILI | X | INSTAGRAM | UNKNOWN",
   "title": "string",
   "author": "string",
-  "media_type": "VIDEO | GALLERY | MIXED",
+  "media_type": "VIDEO | AUDIO | GALLERY | MIXED",
+  "resolved_url": "string",
+  "thumbnail": "string",
   "items": [
     {
       "url": "string",
       "type": "VIDEO | IMAGE | AUDIO",
       "thumbnail": "string",
-      "quality": "string"
+      "quality": "string",
+      "format_id": "string",
+      "ext": "string"
     }
   ],
   "error_message": "string"
@@ -65,5 +71,6 @@ All Python endpoints return a JSON string with this schema:
 For `download(...)`, an additional `files` array (`[{"path": "...", "type": "VIDEO|IMAGE|AUDIO", "mime_type": "..."}]`) is included on success so Kotlin's `MediaStoreExporter` can save each file into `Movies/MediaSaver`, `Pictures/MediaSaver`, or `Music/MediaSaver` and clean up `cacheDir/downloads/{taskId}/`.
 
 ## Verification Commands
-- Unit Tests: `./gradlew testDebugUnitTest`
+- Python Syntax & Unit Tests: `python3 -m py_compile app/src/main/python/*.py && python3 -m unittest discover -s app/src/test/python -v`
+- Kotlin Unit Tests & Lint: `./gradlew testDebugUnitTest lintDebug`
 - Debug APK Build: `./gradlew assembleDebug`

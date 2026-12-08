@@ -12,7 +12,7 @@ Chaquopy 内置 Python 3.12 双引擎 · Android 10+ W^X 合规 FFmpeg 混流 ·
 [![Python](https://img.shields.io/badge/Python-3.12%20(Chaquopy)-3776AB?style=flat-square&logo=python&logoColor=white)](https://chaquo.com/chaquopy/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-black?style=flat-square)](LICENSE)
 
-[核心特性](#-核心特性) · [支持平台](#-支持平台与能力矩阵) · [本地构建](#-本地构建与测试) · [反馈问题](https://github.com/wq050510-svg/MediaSaver/issues)
+[核心特性](#-核心特性) · [支持平台](#-支持平台与能力矩阵) · [系统架构](ARCHITECTURE.md) · [本地构建](#-本地构建与测试) · [反馈问题](https://github.com/wq050510-svg/MediaSaver/issues)
 
 </div>
 
@@ -22,8 +22,8 @@ Chaquopy 内置 Python 3.12 双引擎 · Android 10+ W^X 合规 FFmpeg 混流 ·
 
 | 平台 | 视频 | 音频 | 单图 / 多图轮播 | 解析特性说明 |
 | :--- | :---: | :---: | :---: | :--- |
-| **抖音（Douyin）** | ✅ | ✅ | ✅（图文 `/note/`） | 支持脏分享文案清洗、短链 302 追踪、图文高清原图与背景音提取 |
-| **哔哩哔哩（Bilibili）** | ✅ | ✅ | — | 支持完整链接与裸 `BV` 号识别；内置 `libffmpeg.so` 时自动混流 DASH 高清音视频为 MP4，未放置时平滑降级单流 |
+| **抖音（Douyin）** | ✅ | ✅ | ✅（图文 `/note/` / 实况） | 支持脏分享文案清洗、防 SSRF 短链 302 追踪、图文高清原图、Live Photo 与背景音提取 |
+| **哔哩哔哩（Bilibili）** | ✅ | ✅ | ✅（动态 `/opus/`） | 支持完整链接、短链（`b23.tv` / `bili2233.cn`）与裸 `BV` 号识别；内置 `libffmpeg.so` 时自动混流 DASH 高清音视频为 MP4，支持动态图文解析 |
 | **X（Twitter）** | ✅ | — | ✅ | 支持视频、多图推文解析；可走独立海外分流代理 |
 | **Instagram** | ✅ | — | ✅（Carousel / 混合帖） | 支持 Reels、单图与多图轮播解析；可走独立海外分流代理 |
 
@@ -32,10 +32,10 @@ Chaquopy 内置 Python 3.12 双引擎 · Android 10+ W^X 合规 FFmpeg 混流 ·
 ## ✨ 核心特性
 
 - **纯端侧 Python 3.12 双引擎（零后端）**：通过 **Chaquopy** 在设备本地嵌入 `yt-dlp`、`gallery-dl`、`requests` 与 `PySocks`，无需部署服务器，仅编译 `arm64-v8a` 单架构以控制包体。
-- **全平台脏链接清洗与路由**：`UrlSanitizer` 自动从 App 分享文案中提取有效链接或 B 站裸 BV 号，剥离追踪参数并自动追踪短链 302 重定向。
-- **Android 10+ W^X 合规 FFmpeg 混流**：通过 `jniLibs` + `useLegacyPackaging = true` 从只读可执行的 `nativeLibraryDir/libffmpeg.so` 加载静态 FFmpeg（绝不在 `filesDir` / `cacheDir` 执行二进制），未放置时自动降级单流不崩溃。
-- **透明系统分享弹窗**：注册 `ACTION_SEND (text/plain)`，在当前 App 上方以 Material 3 `ModalBottomSheet` 浮层弹出解析预览，支持视频清晰度切换与 3 列多图网格勾选，关闭即退出不留白屏。
-- **后台下载与系统相册落盘**：基于 `WorkManager` 前台通知实时汇报进度，下载完成后通过 `MediaStore` 自动归类写入 `Movies/MediaSaver`、`Pictures/MediaSaver`、`Music/MediaSaver` 并清理临时缓存。
+- **全平台脏链接清洗与纵深安全防护**：`UrlSanitizer` 按 RFC 3986 精确提取链接并剥离粘连中文/追踪参数，Kotlin 与 Python 双端拦截环回/私网 SSRF，错误日志与通知自动脱敏代理凭据，下载使用原子 `.part` 落盘与规范路径约束。
+- **Android 10+ W^X 合规 FFmpeg 混流**：通过 `jniLibs` + `useLegacyPackaging = true` 从只读可执行的 `nativeLibraryDir/libffmpeg.so` 加载静态 FFmpeg（启动期校验可执行与 `-version` 探针，绝不在 `filesDir` / `cacheDir` 执行二进制），异常或未放置时自动降级单流不崩溃。
+- **透明系统分享弹窗与分流图片加载**：注册 `ACTION_SEND (text/plain)`，在当前 App 上方以 Material 3 `ModalBottomSheet` 浮层弹出解析预览，内置 Coil 分流代理 `ImageLoader` 确保海外封面正常预览，未识别来源支持二次确认防误抓取。
+- **后台下载、取消传播与系统相册落盘**：基于 `WorkManager`（Expedited + `dataSync` 前台服务）通过 `Channel` 串行上报进度并向 Python 引擎实时传播取消令牌；完成后通过 `MediaStore`（API 29+）或 `FileProvider`（API 24–28）安全写入 `Movies/Pictures/Music/MediaSaver` 并自动清理缓存与启动孤儿文件。
 - **分流代理与昼夜主题**：支持 `http://` 与 `socks5://` 代理，内置 **「仅对 X / Instagram 启用代理」** 分流开关；支持跟随系统 / 浅色 / 夜晚模式一键切换。
 
 ---
@@ -50,21 +50,24 @@ MediaSaver/
 │   │   │   ├── engine/        # Chaquopy Kotlin-Python 桥接 (MediaEngineBridge)、MediaStoreExporter
 │   │   │   └── local/         # Room 下载历史库 (DAO/Entity)、DataStore 代理与偏好配置
 │   │   ├── domain/
-│   │   │   ├── model/         # Platform、ParsedMedia、MediaItem、EngineHealth
-│   │   │   └── sanitizer/     # UrlSanitizer（链接清洗、BV 号识别、追踪参数剥离）
+│   │   │   ├── model/         # Platform、ParsedMedia、MediaItem、EngineHealth、URI 代理校验
+│   │   │   └── sanitizer/     # UrlSanitizer（RFC3986 清洗/SSRF 防护）、ErrorSanitizer（凭据脱敏）
 │   │   ├── ui/
-│   │   │   ├── main/          # 主界面、剪贴板自动识别与可筛选下载历史
+│   │   │   ├── common/        # MediaSaverRoot 主题封装、隐私感知 ClipboardUtils
+│   │   │   ├── main/          # 主界面、窗口焦点剪贴板识别与可筛选下载历史
 │   │   │   ├── share/         # 透明 ShareReceiverActivity 与解析预览 BottomSheet
 │   │   │   ├── settings/      # 分流代理、主题切换、引擎版本与 FFmpeg 状态诊断
 │   │   │   └── theme/         # Material 3 昼夜主题
-│   │   └── worker/            # DownloadWorker（WorkManager 前台通知下载与相册导出）
+│   │   └── worker/            # DownloadWorker（Expedited + Channel 进度 + PyCancelToken 取消）
 │   ├── python/
-│   │   ├── router.py          # 统一 Kotlin 入口：health_check() / parse() / download()
-│   │   ├── ytdlp_adapter.py   # yt-dlp 封装（解析、进度回调、FFmpeg DASH 混流）
-│   │   ├── gallery_adapter.py # gallery-dl 封装（多图轮播与混合媒体）
-│   │   └── douyin_note.py     # 抖音图文 /note/ 轻量解析器
+│   │   ├── common.py          # 共享工具：SSRF 校验、凭据脱敏、Retry Session、原子 .part、MIME 分类
+│   │   ├── router.py          # 统一 Kotlin 入口：health_check() / parse() / download() + 回退清理
+│   │   ├── ytdlp_adapter.py   # yt-dlp 封装（解析、取消钩子、playlist_items、FFmpeg DASH 混流）
+│   │   ├── gallery_adapter.py # gallery-dl 封装（_GDL_LOCK 互斥、image-range 上限、HLS 交还）
+│   │   └── douyin_note.py     # 抖音图文 /note/ 解析器（5MB 有界流、raw_decode、Live Photo）
 │   └── jniLibs/arm64-v8a/     # 可选放置静态 libffmpeg.so（见下方构建步骤）
-└── app/src/test/              # URL 清洗、代理路由与领域模型单元测试
+├── ARCHITECTURE.md            # 系统架构图、路由状态机与安全设计矩阵
+└── app/src/test/              # 46 项离线单元测试（23 Kotlin JUnit + 23 Python unittest）
 ```
 
 ---
@@ -91,11 +94,15 @@ curl -fL -o app/src/main/jniLibs/arm64-v8a/libffmpeg.so \
 ### 3. 运行单元测试与编译 Debug APK
 
 ```bash
-# 运行单元测试并构建 APK
-./gradlew testDebugUnitTest assembleDebug
+# 运行 Python 引擎语法检查与 23 项离线单元测试
+python3 -m py_compile app/src/main/python/*.py
+python3 -m unittest discover -s app/src/test/python -v
+
+# 运行 Kotlin 单元测试、Android Lint 并构建 Debug APK
+./gradlew testDebugUnitTest lintDebug assembleDebug
 
 # 如需显式指定 Python 3.12 路径（例如 macOS / Linux）
-./gradlew testDebugUnitTest assembleDebug -Pchaquopy.buildPython="$(which python3.12)"
+./gradlew testDebugUnitTest lintDebug assembleDebug -Pchaquopy.buildPython="$(which python3.12)"
 ```
 
 构建产物输出路径：`app/build/outputs/apk/debug/app-debug.apk`
