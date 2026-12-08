@@ -1,20 +1,34 @@
 import os
 import traceback
-from http.cookiejar import MozillaCookieJar
 
-import requests
 import yt_dlp
 
-MOBILE_UA = (
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-)
+import common
+
+MAX_PLAYLIST_ITEMS = 30
+_FOREIGN_FORMAT_PREFIXES = ("gdl:", "dy:", "ig:", "ig_", "img_")
+_FOREIGN_FORMAT_EXACT = {"0", "bgm_audio"}
+
+
+def _sanitize_ytdlp_format_id(format_id):
+    if not format_id or not isinstance(format_id, str):
+        return ""
+    fid = format_id.strip()
+    if not fid:
+        return ""
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in fid):
+        return ""
+    lower = fid.lower()
+    if lower in _FOREIGN_FORMAT_EXACT or lower.startswith(_FOREIGN_FORMAT_PREFIXES):
+        return ""
+    if fid.isdigit() and len(fid) <= 1:
+        return ""
+    return fid
 
 
 def _pick_best_thumbnail(thumbnails):
     if not thumbnails:
         return ""
-    # Prefer the largest uncropped original image (usually last in yt-dlp Instagram thumbnails)
     best = None
     best_score = -1
     for idx, t in enumerate(thumbnails):
@@ -35,7 +49,6 @@ def _pick_best_thumbnail(thumbnails):
 def _pick_best_video_url(formats):
     if not formats:
         return "", "mp4"
-    # Prefer progressive mp4 with both video and audio
     progressive = [
         f for f in formats
         if f.get("url") and (f.get("vcodec") or "none") != "none" and (f.get("acodec") or "none") != "none"
@@ -45,10 +58,11 @@ def _pick_best_video_url(formats):
         return "", "mp4"
     pool.sort(key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
     chosen = pool[-1]
-    return chosen.get("url") or "", chosen.get("ext") or "mp4"
+    return chosen.get("url") or "", common.sanitize_ext(chosen.get("ext"), default="mp4")
 
 
-def _extract_instagram_post_raw(url, cookie_file="", proxy=""):
+def _extract_instagram_post_raw(url, cookie_file="", proxy="", cancel_token=None):
+    common.check_cancelled(cancel_token)
     opts, _ = _build_common_opts(
         platform="INSTAGRAM",
         cookie_file=cookie_file,
@@ -63,7 +77,8 @@ def _extract_instagram_post_raw(url, cookie_file="", proxy=""):
         entries = list(raw.get("entries") or []) if raw.get("_type") == "playlist" else [raw]
         items = []
         types = set()
-        for idx, entry in enumerate(entries):
+        for idx, entry in enumerate(entries[:MAX_PLAYLIST_ITEMS]):
+            common.check_cancelled(cancel_token)
             if not isinstance(entry, dict):
                 continue
             formats = entry.get("formats") or []
@@ -78,7 +93,7 @@ def _extract_instagram_post_raw(url, cookie_file="", proxy=""):
                         "type": "VIDEO",
                         "thumbnail": best_thumb,
                         "quality": f"视频 #{idx + 1}",
-                        "format_id": f"ig_{idx}",
+                        "format_id": f"ig:{idx}",
                         "ext": ext,
                     })
                     continue
@@ -89,7 +104,7 @@ def _extract_instagram_post_raw(url, cookie_file="", proxy=""):
                     "type": "IMAGE",
                     "thumbnail": best_thumb,
                     "quality": f"原图 #{idx + 1}",
-                    "format_id": f"ig_{idx}",
+                    "format_id": f"ig:{idx}",
                     "ext": "jpg",
                 })
 
@@ -119,7 +134,16 @@ def _extract_instagram_post_raw(url, cookie_file="", proxy=""):
         }
 
 
-def _download_direct_items(items, output_dir, platform, cookie_file="", proxy="", selected_indices=None, progress_callback=None):
+def _download_direct_items(
+    items,
+    output_dir,
+    platform,
+    cookie_file="",
+    proxy="",
+    selected_indices=None,
+    progress_callback=None,
+    cancel_token=None,
+):
     os.makedirs(output_dir, exist_ok=True)
     if selected_indices:
         target_items = [items[i] for i in selected_indices if 0 <= i < len(items)]
@@ -128,61 +152,84 @@ def _download_direct_items(items, output_dir, platform, cookie_file="", proxy=""
     else:
         target_items = items
 
-    session = requests.Session()
-    session.headers.update({
-        "User-Agent": MOBILE_UA,
-        "Referer": "https://www.instagram.com/" if platform == "INSTAGRAM" else "https://x.com/",
-    })
-    if proxy:
-        session.proxies.update({"http": proxy, "https": proxy})
-    if cookie_file and os.path.isfile(cookie_file):
-        try:
-            jar = MozillaCookieJar()
-            jar.load(cookie_file, ignore_discard=True, ignore_expires=True)
-            session.cookies.update(jar)
-        except Exception:
-            pass
-
+    referer = "https://www.instagram.com/" if platform == "INSTAGRAM" else "https://x.com/"
     total = len(target_items)
-    for idx, item in enumerate(target_items):
-        resp = session.get(item["url"], stream=True, timeout=30)
-        resp.raise_for_status()
-        ext = item.get("ext") or ("mp4" if item["type"] == "VIDEO" else "jpg")
-        dest = os.path.join(output_dir, f"{platform.lower()}_{idx + 1:03d}.{ext}")
-        content_len = int(resp.headers.get("Content-Length") or 0)
-        written = 0
-        with open(dest, "wb") as fp:
-            for chunk in resp.iter_content(chunk_size=65536):
-                if not chunk:
-                    continue
-                fp.write(chunk)
-                written += len(chunk)
-                if content_len > 0:
-                    frac = min(1.0, written / content_len)
-                    _emit_progress(progress_callback, 10 + int(((idx + frac) / total) * 85))
-        _emit_progress(progress_callback, 10 + int(((idx + 1) / total) * 85))
+    with common.build_session(
+        proxy=proxy,
+        cookie_file=cookie_file,
+        referer=referer,
+    ) as session:
+        for idx, item in enumerate(target_items):
+            common.check_cancelled(cancel_token)
+            default_ext = "mp4" if item["type"] == "VIDEO" else "jpg"
+            ext = common.sanitize_ext(item.get("ext"), default=default_ext)
+            dest = common.ensure_within_dir(
+                output_dir,
+                os.path.join(output_dir, f"{platform.lower()}_{idx + 1:03d}.{ext}"),
+            )
+
+            def _on_chunk(written, expected_len, item_index=idx):
+                if expected_len > 0:
+                    frac = min(1.0, written / expected_len)
+                    common.emit_progress(
+                        progress_callback,
+                        10 + int(((item_index + frac) / total) * 85),
+                    )
+
+            ext_resolver = common.detect_image_ext if item["type"] == "IMAGE" else None
+            common.download_stream_to_file(
+                session=session,
+                url=item["url"],
+                dest_path=dest,
+                timeout=60,
+                cancel_token=cancel_token,
+                progress_cb=_on_chunk,
+                ext_resolver=ext_resolver,
+                output_dir=output_dir,
+            )
+            common.emit_progress(progress_callback, 10 + int(((idx + 1) / total) * 85))
 
 
-def _emit_progress(callback, percent):
-    if callback is None:
-        return
-    try:
-        clamped = max(0, min(100, int(percent)))
-        if hasattr(callback, "onProgress"):
-            callback.onProgress(clamped)
-        elif callable(callback):
-            callback(clamped)
-    except Exception:
-        pass
+def _try_instagram_raw_download(
+    url,
+    output_dir,
+    cookie_file="",
+    proxy="",
+    selected_indices=None,
+    progress_callback=None,
+    cancel_token=None,
+):
+    ig_parsed = _extract_instagram_post_raw(
+        url=url,
+        cookie_file=cookie_file,
+        proxy=proxy,
+        cancel_token=cancel_token,
+    )
+    if not ig_parsed or not ig_parsed.get("items"):
+        return None
+    _download_direct_items(
+        items=ig_parsed["items"],
+        output_dir=output_dir,
+        platform="INSTAGRAM",
+        cookie_file=cookie_file,
+        proxy=proxy,
+        selected_indices=selected_indices,
+        progress_callback=progress_callback,
+        cancel_token=cancel_token,
+    )
+    return {
+        "status": "ok",
+        "platform": "INSTAGRAM",
+        "title": ig_parsed["title"],
+        "author": ig_parsed["author"],
+        "media_type": ig_parsed["media_type"],
+        "items": [],
+        "error_message": "",
+    }
 
 
 def _build_common_opts(platform, cookie_file="", proxy="", ffmpeg_path=""):
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-        )
-    }
+    headers = {"User-Agent": common.MOBILE_UA}
     if platform == "BILIBILI":
         headers["Referer"] = "https://www.bilibili.com/"
     elif platform == "DOUYIN":
@@ -197,6 +244,7 @@ def _build_common_opts(platform, cookie_file="", proxy="", ffmpeg_path=""):
         "fragment_retries": 3,
         "http_headers": headers,
         "noplaylist": True,
+        "playlistend": MAX_PLAYLIST_ITEMS,
         "geo_bypass": True,
     }
     if cookie_file and os.path.isfile(cookie_file):
@@ -216,7 +264,6 @@ def _extract_quality_items(info, has_ffmpeg, platform):
     seen_labels = set()
 
     formats = info.get("formats") or []
-    # Collect distinct heights for video options
     video_heights = {}
     for fmt in formats:
         vcodec = fmt.get("vcodec") or "none"
@@ -225,7 +272,6 @@ def _extract_quality_items(info, has_ffmpeg, platform):
         fmt_id = fmt.get("format_id") or ""
         if vcodec == "none" or not fmt_id:
             continue
-        # If no FFmpeg on Bilibili (DASH), only pick single-stream formats with audio
         if not has_ffmpeg and acodec == "none":
             continue
         if height > 0:
@@ -273,10 +319,9 @@ def _extract_quality_items(info, has_ffmpeg, platform):
             "thumbnail": thumbnail,
             "quality": label,
             "format_id": fmt_expr,
-            "ext": fmt.get("ext") or "mp4",
+            "ext": common.sanitize_ext(fmt.get("ext"), default="mp4"),
         })
 
-    # Add audio-only option if audio streams exist
     audio_formats = [
         f for f in formats
         if (f.get("acodec") or "none") != "none" and (f.get("vcodec") or "none") == "none"
@@ -288,13 +333,13 @@ def _extract_quality_items(info, has_ffmpeg, platform):
             "thumbnail": thumbnail,
             "quality": "仅提取音频",
             "format_id": "bestaudio/best",
-            "ext": audio_formats[-1].get("ext") or "m4a",
+            "ext": common.sanitize_ext(audio_formats[-1].get("ext"), default="m4a"),
         })
 
     return items
 
 
-def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path=""):
+def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path="", cancel_token=None):
     opts, has_ffmpeg = _build_common_opts(
         platform=platform,
         cookie_file=cookie_file,
@@ -304,22 +349,16 @@ def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path="
     opts["skip_download"] = True
 
     try:
+        common.check_cancelled(cancel_token)
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
+            common.check_cancelled(cancel_token)
             if not info:
-                return {
-                    "status": "error",
-                    "platform": platform,
-                    "title": "",
-                    "author": "",
-                    "media_type": "VIDEO",
-                    "items": [],
-                    "error_message": "yt-dlp 未返回有效媒体信息。",
-                }
+                return common.make_error_dict(platform, "yt-dlp 未返回有效媒体信息。")
 
-            # If playlist / multi-entry post (e.g., Twitter multi-video tweet), flatten entries
+            # Flatten playlist / multi-entry post (e.g., Twitter multi-video tweet)
             if info.get("_type") == "playlist" and info.get("entries"):
-                entries = [e for e in info["entries"] if e]
+                entries = [e for e in info["entries"] if e][:MAX_PLAYLIST_ITEMS]
                 if len(entries) == 1:
                     info = entries[0]
                 elif len(entries) > 1:
@@ -331,7 +370,7 @@ def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path="
                             "thumbnail": entry.get("thumbnail") or info.get("thumbnail") or "",
                             "quality": f"视频 #{idx + 1}",
                             "format_id": "best",
-                            "ext": entry.get("ext") or "mp4",
+                            "ext": common.sanitize_ext(entry.get("ext"), default="mp4"),
                         })
                     return {
                         "status": "ok",
@@ -359,6 +398,8 @@ def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path="
                 "items": items,
                 "error_message": "",
             }
+    except common.TaskCancelledError:
+        raise
     except Exception as exc:
         if platform == "INSTAGRAM":
             try:
@@ -366,20 +407,15 @@ def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path="
                     url=url,
                     cookie_file=cookie_file,
                     proxy=proxy,
+                    cancel_token=cancel_token,
                 )
                 if ig_result and ig_result.get("items"):
                     return ig_result
+            except common.TaskCancelledError:
+                raise
             except Exception:
                 pass
-        return {
-            "status": "error",
-            "platform": platform,
-            "title": "",
-            "author": "",
-            "media_type": "VIDEO",
-            "items": [],
-            "error_message": f"{exc}\n{traceback.format_exc()}",
-        }
+        return common.make_error_dict(platform, f"{exc}\n{traceback.format_exc()}")
 
 
 def download_media(
@@ -392,7 +428,9 @@ def download_media(
     format_id="",
     selected_indices=None,
     progress_callback=None,
+    cancel_token=None,
 ):
+    os.makedirs(output_dir, exist_ok=True)
     opts, has_ffmpeg = _build_common_opts(
         platform=platform,
         cookie_file=cookie_file,
@@ -400,57 +438,40 @@ def download_media(
         ffmpeg_path=ffmpeg_path,
     )
 
-    if platform == "INSTAGRAM" and (selected_indices is not None or "/p/" in (url or "").lower()):
-        try:
-            ig_parsed = _extract_instagram_post_raw(
-                url=url,
-                cookie_file=cookie_file,
-                proxy=proxy,
-            )
-            if ig_parsed and ig_parsed.get("items"):
-                _download_direct_items(
-                    items=ig_parsed["items"],
-                    output_dir=output_dir,
-                    platform="INSTAGRAM",
-                    cookie_file=cookie_file,
-                    proxy=proxy,
-                    selected_indices=selected_indices,
-                    progress_callback=progress_callback,
-                )
-                return {
-                    "status": "ok",
-                    "platform": "INSTAGRAM",
-                    "title": ig_parsed["title"],
-                    "author": ig_parsed["author"],
-                    "media_type": ig_parsed["media_type"],
-                    "items": [],
-                    "error_message": "",
-                }
-        except Exception:
-            pass
+    clean_format_id = _sanitize_ytdlp_format_id(format_id)
 
-    if format_id == "bestaudio/best":
+    if clean_format_id == "bestaudio/best":
         selected_format = "bestaudio/best"
     elif has_ffmpeg:
-        selected_format = format_id or "bestvideo+bestaudio/best"
+        selected_format = clean_format_id or "bestvideo+bestaudio/best"
         opts["merge_output_format"] = "mp4"
     else:
         # Strictly degrade to single-stream format when libffmpeg.so is absent
-        if format_id and "+" not in format_id:
-            selected_format = format_id
+        if clean_format_id and "+" not in clean_format_id:
+            selected_format = clean_format_id
         else:
             selected_format = "best[ext=mp4]/best"
 
+    if selected_indices:
+        valid_1based = sorted({int(i) + 1 for i in selected_indices if int(i) >= 0})
+        if valid_1based:
+            opts["noplaylist"] = False
+            opts["playlist_items"] = ",".join(str(i) for i in valid_1based)
+
+    download_cancelled_cls = getattr(getattr(yt_dlp, "utils", None), "DownloadCancelled", common.TaskCancelledError)
+
     def _progress_hook(status_dict):
+        if common.is_cancelled(cancel_token):
+            raise download_cancelled_cls("下载任务已取消")
         st = status_dict.get("status")
         if st == "downloading":
             total = status_dict.get("total_bytes") or status_dict.get("total_bytes_estimate") or 0
             downloaded = status_dict.get("downloaded_bytes") or 0
             if total > 0:
                 pct = 5 + int((downloaded / total) * 85)
-                _emit_progress(progress_callback, pct)
+                common.emit_progress(progress_callback, pct)
         elif st == "finished":
-            _emit_progress(progress_callback, 92)
+            common.emit_progress(progress_callback, 92)
 
     opts.update({
         "format": selected_format,
@@ -461,57 +482,44 @@ def download_media(
     })
 
     try:
+        common.check_cancelled(cancel_token)
+        # Always let yt-dlp (+ FFmpeg DASH muxing) run first — do NOT preempt Instagram /p/ video posts!
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
+            common.check_cancelled(cancel_token)
             title = ""
             author = ""
             if isinstance(info, dict):
                 title = (info.get("title") or info.get("description") or "").strip()
                 author = (info.get("uploader") or info.get("creator") or info.get("channel") or "").strip()
+            media_type = "AUDIO" if clean_format_id == "bestaudio/best" else "VIDEO"
             return {
                 "status": "ok",
                 "platform": platform,
                 "title": title,
                 "author": author,
-                "media_type": "VIDEO",
+                "media_type": media_type,
                 "items": [],
                 "error_message": "",
             }
+    except (common.TaskCancelledError, download_cancelled_cls) as exc:
+        raise common.TaskCancelledError(str(exc) or "下载任务已取消") from exc
     except Exception as exc:
         if platform == "INSTAGRAM":
             try:
-                ig_parsed = _extract_instagram_post_raw(
+                ig_res = _try_instagram_raw_download(
                     url=url,
+                    output_dir=output_dir,
                     cookie_file=cookie_file,
                     proxy=proxy,
+                    selected_indices=selected_indices,
+                    progress_callback=progress_callback,
+                    cancel_token=cancel_token,
                 )
-                if ig_parsed and ig_parsed.get("items"):
-                    _download_direct_items(
-                        items=ig_parsed["items"],
-                        output_dir=output_dir,
-                        platform="INSTAGRAM",
-                        cookie_file=cookie_file,
-                        proxy=proxy,
-                        selected_indices=selected_indices,
-                        progress_callback=progress_callback,
-                    )
-                    return {
-                        "status": "ok",
-                        "platform": "INSTAGRAM",
-                        "title": ig_parsed["title"],
-                        "author": ig_parsed["author"],
-                        "media_type": ig_parsed["media_type"],
-                        "items": [],
-                        "error_message": "",
-                    }
+                if ig_res:
+                    return ig_res
+            except common.TaskCancelledError:
+                raise
             except Exception:
                 pass
-        return {
-            "status": "error",
-            "platform": platform,
-            "title": "",
-            "author": "",
-            "media_type": "VIDEO",
-            "items": [],
-            "error_message": f"{exc}\n{traceback.format_exc()}",
-        }
+        return common.make_error_dict(platform, f"{exc}\n{traceback.format_exc()}")
