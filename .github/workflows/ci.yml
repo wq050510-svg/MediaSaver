@@ -7,13 +7,16 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-and-test:
-    name: Unit Tests & Debug APK
+    name: Unit Tests, Lint & Debug APK
     runs-on: ubuntu-latest
 
     steps:
@@ -26,10 +29,21 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Python 3.12 (for Chaquopy)
+      - name: Set up Python 3.12 (for Chaquopy & Python tests)
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Run Python syntax check & unit tests
+        run: |
+          python3 -m pip install --quiet requests
+          python3 -m py_compile \
+            app/src/main/python/common.py \
+            app/src/main/python/router.py \
+            app/src/main/python/ytdlp_adapter.py \
+            app/src/main/python/gallery_adapter.py \
+            app/src/main/python/douyin_note.py
+          python3 -m unittest discover -s app/src/test/python -v
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -37,10 +51,10 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run unit tests & build Debug APK
+      - name: Run unit tests, Lint & build Debug APK
         run: |
           PYTHON_BIN="$(which python3)"
-          ./gradlew testDebugUnitTest assembleDebug -Pchaquopy.buildPython="$PYTHON_BIN" --stacktrace
+          ./gradlew testDebugUnitTest lintDebug assembleDebug -Pchaquopy.buildPython="$PYTHON_BIN" --stacktrace
 
       - name: Upload unit test report on failure
         if: failure()

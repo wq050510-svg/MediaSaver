@@ -22,13 +22,23 @@ class UrlSanitizerTest {
     }
 
     @Test
-    fun `extracts Douyin note link and strips tracking query params`() {
-        val dirty = "快看这个图文 https://www.douyin.com/note/7345678901234567890?previous_page=app_code_link&enter_from=share&utm_source=copy。"
+    fun `does not capture glued Chinese text or punctuation after URL`() {
+        val glued = "https://v.douyin.com/abc123/复制此链接，打开Dou音搜索"
+        val result = UrlSanitizer.extractAndSanitize(glued)
+
+        assertNotNull(result)
+        assertEquals(Platform.DOUYIN, result!!.platform)
+        assertEquals("https://v.douyin.com/abc123/", result.cleanUrl)
+    }
+
+    @Test
+    fun `extracts Douyin note link and preserves item_ids while stripping tracking params`() {
+        val dirty = "快看这个图文 https://www.douyin.com/note/7345678901234567890?item_ids=7345678901234567890&previous_page=app_code_link&enter_from=share&utm_source=copy。"
         val result = UrlSanitizer.extractAndSanitize(dirty)
 
         assertNotNull(result)
         assertEquals(Platform.DOUYIN, result!!.platform)
-        assertEquals("https://www.douyin.com/note/7345678901234567890", result.cleanUrl)
+        assertEquals("https://www.douyin.com/note/7345678901234567890?item_ids=7345678901234567890", result.cleanUrl)
     }
 
     @Test
@@ -62,6 +72,16 @@ class UrlSanitizerTest {
     }
 
     @Test
+    fun `falls back to bare BV id when unrelated UNKNOWN URL appears in text`() {
+        val dirty = "主页 https://example.com/blog 里的视频编号 BV1GJ411x7h7 很好看"
+        val result = UrlSanitizer.extractAndSanitize(dirty)
+
+        assertNotNull(result)
+        assertEquals(Platform.BILIBILI, result!!.platform)
+        assertEquals("https://www.bilibili.com/video/BV1GJ411x7h7", result.cleanUrl)
+    }
+
+    @Test
     fun `extracts X link and strips s and t tracking parameters`() {
         val dirty = "Check out this thread: https://x.com/NASA/status/1845678901234567890?s=46&t=AbCdEfGhIjKlMnOpQrStUv!"
         val result = UrlSanitizer.extractAndSanitize(dirty)
@@ -72,13 +92,24 @@ class UrlSanitizerTest {
     }
 
     @Test
-    fun `normalizes twitter and fxtwitter aliases to x platform`() {
-        val dirty = "https://fxtwitter.com/elonmusk/status/1800000000000000000?s=20&ref_src=twsrc"
-        val result = UrlSanitizer.extractAndSanitize(dirty)
+    fun `normalizes www fxtwitter vxtwitter fixupx and ddinstagram aliases`() {
+        val xCases = listOf(
+            "https://fxtwitter.com/elonmusk/status/1800000000000000000?s=20&ref_src=twsrc",
+            "https://www.fxtwitter.com/elonmusk/status/1800000000000000000?s=20",
+            "https://www.vxtwitter.com/elonmusk/status/1800000000000000000",
+            "https://www.fixupx.com/elonmusk/status/1800000000000000000",
+        )
+        for (input in xCases) {
+            val result = UrlSanitizer.extractAndSanitize(input)
+            assertNotNull(result)
+            assertEquals(Platform.X, result!!.platform)
+            assertEquals("https://x.com/elonmusk/status/1800000000000000000", result.cleanUrl)
+        }
 
-        assertNotNull(result)
-        assertEquals(Platform.X, result!!.platform)
-        assertEquals("https://x.com/elonmusk/status/1800000000000000000", result.cleanUrl)
+        val igResult = UrlSanitizer.extractAndSanitize("https://www.ddinstagram.com/p/C9aBcDeFgHi/?img_index=2&igsh=xyz")
+        assertNotNull(igResult)
+        assertEquals(Platform.INSTAGRAM, igResult!!.platform)
+        assertEquals("https://www.instagram.com/p/C9aBcDeFgHi?img_index=2", igResult.cleanUrl)
     }
 
     @Test
@@ -92,21 +123,40 @@ class UrlSanitizerTest {
     }
 
     @Test
-    fun `preserves Instagram img_index for carousel post while stripping igsh`() {
-        val dirty = "https://www.instagram.com/p/C9aBcDeFgHi/?img_index=2&igsh=abc123"
+    fun `preserves percent-encoded query chars and non-tracking params on UNKNOWN URLs`() {
+        val dirty = "Visit https://example.com/watch?v=abc&t=45&s=hd&mid=7&next=a%26b%3Dc&utm_source=test"
         val result = UrlSanitizer.extractAndSanitize(dirty)
 
         assertNotNull(result)
-        assertEquals(Platform.INSTAGRAM, result!!.platform)
-        assertEquals("https://www.instagram.com/p/C9aBcDeFgHi?img_index=2", result.cleanUrl)
+        assertEquals(Platform.UNKNOWN, result!!.platform)
+        assertEquals("https://example.com/watch?v=abc&t=45&s=hd&mid=7&next=a%26b%3Dc", result.cleanUrl)
     }
 
     @Test
-    fun `returns UNKNOWN platform for unsupported url`() {
-        val result = UrlSanitizer.extractAndSanitize("Visit https://example.com/page?utm_source=test")
-        assertNotNull(result)
-        assertEquals(Platform.UNKNOWN, result!!.platform)
-        assertEquals("https://example.com/page", result.cleanUrl)
+    fun `blocks SSRF loopback private and link-local addresses`() {
+        val unsafeUrls = listOf(
+            "http://127.0.0.1:8080/admin",
+            "http://localhost/secret",
+            "http://sub.localhost:9000/api",
+            "http://10.0.0.1/internal",
+            "http://192.168.1.1/router",
+            "http://172.16.0.1/lan",
+            "http://172.31.255.254/lan",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]:8080/secret",
+            "http://[fe80::1]/",
+            "http://[fc00::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://2130706433/admin",
+            "http://127.1/admin",
+        )
+        for (url in unsafeUrls) {
+            assertFalse("Expected unsafe URL to be rejected: $url", UrlSanitizer.isSafeExternalUrl(url))
+            assertNull("Expected extractAndSanitize to ignore unsafe URL: $url", UrlSanitizer.extractAndSanitize(url))
+        }
+
+        assertTrue(UrlSanitizer.isSafeExternalUrl("https://www.bilibili.com/video/BV1GJ411x7h7"))
+        assertTrue(UrlSanitizer.isSafeExternalUrl("https://172.32.0.1/public"))
     }
 
     @Test
@@ -119,10 +169,18 @@ class UrlSanitizerTest {
     @Test
     fun `proxy validation and split tunneling work as specified`() {
         assertTrue(ProxySettings.isValidProxyUrl("http://127.0.0.1:7890"))
+        assertTrue(ProxySettings.isValidProxyUrl("https://proxy.example.com:8443"))
         assertTrue(ProxySettings.isValidProxyUrl("socks5://127.0.0.1:10808"))
         assertTrue(ProxySettings.isValidProxyUrl("socks5h://192.168.1.5:7891"))
+        assertTrue(ProxySettings.isValidProxyUrl("http://[::1]:7890"))
+        assertTrue(ProxySettings.isValidProxyUrl("socks5://user:pass@[::1]:1080"))
         assertFalse(ProxySettings.isValidProxyUrl("127.0.0.1:7890"))
         assertFalse(ProxySettings.isValidProxyUrl("ftp://127.0.0.1:21"))
+        assertFalse(ProxySettings.isValidProxyUrl("http://127.0.0.1:0"))
+        assertFalse(ProxySettings.isValidProxyUrl("http://127.0.0.1:65536"))
+        assertFalse(ProxySettings.isValidProxyUrl("http://127.0.0.1:99999"))
+        assertFalse(ProxySettings.isValidProxyUrl("http://127.0.0.1:7890/extra"))
+        assertFalse(ProxySettings.isValidProxyUrl("http://127.0.0.1:7890\nX-Inject: 1"))
         assertFalse(ProxySettings.isValidProxyUrl(""))
 
         val splitEnabled = ProxySettings(
