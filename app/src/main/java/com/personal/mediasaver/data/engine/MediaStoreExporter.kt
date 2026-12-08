@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import com.personal.mediasaver.domain.model.DownloadedFileInfo
 import com.personal.mediasaver.domain.model.MediaItemType
 import kotlinx.coroutines.Dispatchers
@@ -28,30 +29,39 @@ class MediaStoreExporter(private val context: Context) {
         files: List<DownloadedFileInfo>,
         titleHint: String,
         platformKey: String,
+        expectedRootDir: File,
+        uniqueToken: String = "",
     ): List<ExportedMediaItem> = withContext(Dispatchers.IO) {
         val exported = mutableListOf<ExportedMediaItem>()
+        val canonicalRoot = runCatching { expectedRootDir.canonicalFile }.getOrNull() ?: return@withContext exported
         val safeBase = sanitizeFilename(titleHint).ifBlank { "media_$platformKey" }
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val tokenPart = uniqueToken.filter { it.isLetterOrDigit() }.take(6).let {
+            if (it.isNotEmpty()) "_$it" else ""
+        }
 
         files.forEachIndexed { index, info ->
             val source = File(info.path)
-            if (!source.exists() || !source.isFile || source.length() == 0L) return@forEachIndexed
-
-            val ext = source.extension.lowercase(Locale.US).ifBlank {
-                when (info.itemType) {
-                    MediaItemType.VIDEO -> "mp4"
-                    MediaItemType.IMAGE -> "jpg"
-                    MediaItemType.AUDIO -> "m4a"
-                }
+            val canonicalSource = runCatching { source.canonicalFile }.getOrNull() ?: return@forEachIndexed
+            if (!isWithinDirectory(canonicalRoot, canonicalSource)) return@forEachIndexed
+            if (!canonicalSource.exists() || !canonicalSource.isFile || canonicalSource.length() == 0L) {
+                return@forEachIndexed
             }
-            val suffix = if (files.size > 1) "_${index + 1}" else ""
-            val displayName = "${safeBase}_${timestamp}${suffix}.$ext"
+
+            val rawExt = canonicalSource.extension.lowercase(Locale.US)
+            val ext = rawExt.takeIf { EXT_ALLOWLIST_REGEX.matches(it) } ?: when (info.itemType) {
+                MediaItemType.VIDEO -> "mp4"
+                MediaItemType.IMAGE -> "jpg"
+                MediaItemType.AUDIO -> "m4a"
+            }
+            val indexSuffix = if (files.size > 1) "_${index + 1}" else ""
+            val displayName = "${safeBase}_${timestamp}${tokenPart}${indexSuffix}.$ext"
             val mimeType = info.mimeType.ifBlank { defaultMimeType(info.itemType, ext) }
 
             val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                exportViaScopedMediaStore(source, displayName, mimeType, info.itemType)
+                exportViaScopedMediaStore(canonicalSource, displayName, mimeType, info.itemType)
             } else {
-                exportViaLegacyPublicDir(source, displayName, mimeType, info.itemType)
+                exportViaLegacyPublicDir(canonicalSource, displayName, mimeType, info.itemType)
             }
             if (uri != null) {
                 exported.add(ExportedMediaItem(uri = uri, mimeType = mimeType, type = info.itemType))
@@ -92,7 +102,7 @@ class MediaStoreExporter(private val context: Context) {
             resolver.update(itemUri, publishValues, null, null)
             itemUri
         } catch (err: Throwable) {
-            resolver.delete(itemUri, null, null)
+            runCatching { resolver.delete(itemUri, null, null) }
             throw err
         }
     }
@@ -112,8 +122,13 @@ class MediaStoreExporter(private val context: Context) {
         val targetDir = File(Environment.getExternalStoragePublicDirectory(rootDirType), "MediaSaver")
         targetDir.mkdirs()
         val targetFile = File(targetDir, displayName)
-        source.inputStream().use { input ->
-            targetFile.outputStream().use { out -> input.copyTo(out) }
+        try {
+            source.inputStream().use { input ->
+                targetFile.outputStream().use { out -> input.copyTo(out) }
+            }
+        } catch (err: Throwable) {
+            runCatching { targetFile.delete() }
+            throw err
         }
         MediaScannerConnection.scanFile(
             context,
@@ -121,7 +136,11 @@ class MediaStoreExporter(private val context: Context) {
             arrayOf(mimeType),
             null
         )
-        return Uri.fromFile(targetFile)
+        return FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            targetFile,
+        )
     }
 
     fun cleanupTempDir(dir: File) {
@@ -132,20 +151,65 @@ class MediaStoreExporter(private val context: Context) {
         }
     }
 
-    private fun sanitizeFilename(raw: String): String {
-        return raw.replace(Regex("""[\\/:*?"<>|\r\n\t]"""), "_")
-            .trim()
-            .take(48)
-    }
+    companion object {
+        private val EXT_ALLOWLIST_REGEX = Regex("^[a-z0-9]{1,8}$")
 
-    private fun defaultMimeType(type: MediaItemType, ext: String): String = when (type) {
-        MediaItemType.VIDEO -> if (ext == "webm") "video/webm" else "video/mp4"
-        MediaItemType.IMAGE -> when (ext) {
-            "png" -> "image/png"
-            "webp" -> "image/webp"
-            "gif" -> "image/gif"
-            else -> "image/jpeg"
+        // Control chars, BiDi overrides/isolates, and zero-width markers
+        private val UNSAFE_CONTROL_AND_BIDI_REGEX = Regex(
+            """[\u0000-\u001F\u007F-\u009F\u061C\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]"""
+        )
+        private val ILLEGAL_FS_CHARS_REGEX = Regex("""[\\/:*?"<>|]""")
+
+        internal fun isWithinDirectory(root: File, candidate: File): Boolean {
+            val rootPath = runCatching { root.canonicalPath }.getOrNull() ?: return false
+            val candidatePath = runCatching { candidate.canonicalPath }.getOrNull() ?: return false
+            if (candidatePath == rootPath) return false
+            val prefix = if (rootPath.endsWith(File.separator)) rootPath else rootPath + File.separator
+            return candidatePath.startsWith(prefix)
         }
-        MediaItemType.AUDIO -> if (ext == "mp3") "audio/mpeg" else "audio/mp4"
+
+        internal fun sanitizeFilename(raw: String): String {
+            return raw
+                .replace(UNSAFE_CONTROL_AND_BIDI_REGEX, "")
+                .replace(ILLEGAL_FS_CHARS_REGEX, "_")
+                .trim()
+                .trimStart('.')
+                .trim()
+                .take(48)
+                .trimEnd('.', ' ')
+        }
+
+        internal fun defaultMimeType(type: MediaItemType, ext: String): String {
+            val normalized = ext.lowercase(Locale.US)
+            return when (type) {
+                MediaItemType.VIDEO -> when (normalized) {
+                    "mkv" -> "video/x-matroska"
+                    "webm" -> "video/webm"
+                    "mov" -> "video/quicktime"
+                    "m4v" -> "video/x-m4v"
+                    "flv" -> "video/x-flv"
+                    "ts" -> "video/mp2t"
+                    else -> "video/mp4"
+                }
+                MediaItemType.IMAGE -> when (normalized) {
+                    "png" -> "image/png"
+                    "webp" -> "image/webp"
+                    "gif" -> "image/gif"
+                    "heic" -> "image/heic"
+                    "avif" -> "image/avif"
+                    else -> "image/jpeg"
+                }
+                MediaItemType.AUDIO -> when (normalized) {
+                    "mp3" -> "audio/mpeg"
+                    "aac" -> "audio/aac"
+                    "ogg" -> "audio/ogg"
+                    "opus" -> "audio/opus"
+                    "wav" -> "audio/wav"
+                    "flac" -> "audio/flac"
+                    "webm" -> "audio/webm"
+                    else -> "audio/mp4"
+                }
+            }
+        }
     }
 }

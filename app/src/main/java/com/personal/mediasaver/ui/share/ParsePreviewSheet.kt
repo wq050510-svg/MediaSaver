@@ -1,8 +1,5 @@
 package com.personal.mediasaver.ui.share
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -39,6 +36,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -79,7 +77,9 @@ import com.personal.mediasaver.domain.model.MediaItemType
 import com.personal.mediasaver.domain.model.MediaType
 import com.personal.mediasaver.domain.model.ParsedMedia
 import com.personal.mediasaver.domain.model.Platform
+import com.personal.mediasaver.domain.sanitizer.ErrorSanitizer
 import com.personal.mediasaver.domain.sanitizer.SanitizedLink
+import com.personal.mediasaver.ui.common.ClipboardUtils
 import com.personal.mediasaver.ui.theme.platformAccent
 import com.personal.mediasaver.worker.DownloadWorker
 import kotlinx.coroutines.launch
@@ -88,6 +88,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ParsePreviewBottomSheet(
     sanitizedLink: SanitizedLink,
+    requestId: Long = 0L,
     isDarkTheme: Boolean = false,
     onDismiss: () -> Unit,
     onEnqueued: (taskId: String) -> Unit,
@@ -97,15 +98,24 @@ fun ParsePreviewBottomSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var retryKey by remember { mutableIntStateOf(0) }
-    var isLoading by remember { mutableStateOf(true) }
-    var parsedMedia by remember { mutableStateOf<ParsedMedia?>(null) }
-    var errorMessage by remember { mutableStateOf("") }
-    var selectedQualityIndex by remember { mutableIntStateOf(0) }
-    val selectedGalleryIndices = remember { mutableStateListOf<Int>() }
+    var retryKey by remember(sanitizedLink.cleanUrl, requestId) { mutableIntStateOf(0) }
+    var unknownConfirmed by remember(sanitizedLink.cleanUrl, requestId) {
+        mutableStateOf(sanitizedLink.platform != Platform.UNKNOWN)
+    }
+    var isLoading by remember(sanitizedLink.cleanUrl, requestId) {
+        mutableStateOf(sanitizedLink.platform != Platform.UNKNOWN)
+    }
+    var parsedMedia by remember(sanitizedLink.cleanUrl, requestId) { mutableStateOf<ParsedMedia?>(null) }
+    var errorMessage by remember(sanitizedLink.cleanUrl, requestId) { mutableStateOf("") }
+    var selectedQualityIndex by remember(sanitizedLink.cleanUrl, requestId) { mutableIntStateOf(0) }
+    val selectedGalleryIndices = remember(sanitizedLink.cleanUrl, requestId) { mutableStateListOf<Int>() }
     var isEnqueuing by remember { mutableStateOf(false) }
 
-    LaunchedEffect(sanitizedLink.cleanUrl, retryKey) {
+    LaunchedEffect(sanitizedLink.cleanUrl, requestId, retryKey, unknownConfirmed) {
+        if (!unknownConfirmed) {
+            isLoading = false
+            return@LaunchedEffect
+        }
         isLoading = true
         errorMessage = ""
         parsedMedia = null
@@ -118,11 +128,13 @@ fun ParsePreviewBottomSheet(
         )
         if (result.isSuccess) {
             parsedMedia = result
-            if (result.mediaTypeEnum != MediaType.VIDEO) {
+            if (result.mediaTypeEnum == MediaType.GALLERY || result.mediaTypeEnum == MediaType.MIXED) {
                 selectedGalleryIndices.addAll(result.items.indices)
             }
         } else {
-            errorMessage = result.errorMessage.ifBlank { "解析失败，请检查链接有效性或网络配置。" }
+            errorMessage = ErrorSanitizer.redact(
+                result.errorMessage.ifBlank { "解析失败，请检查链接有效性或网络配置。" }
+            )
         }
         isLoading = false
     }
@@ -171,6 +183,14 @@ fun ParsePreviewBottomSheet(
             }
 
             when {
+                !unknownConfirmed -> {
+                    UnknownDomainConfirmSection(
+                        url = sanitizedLink.cleanUrl,
+                        onConfirm = { unknownConfirmed = true },
+                        onDismiss = onDismiss,
+                    )
+                }
+
                 isLoading -> {
                     Column(
                         modifier = Modifier
@@ -193,11 +213,12 @@ fun ParsePreviewBottomSheet(
                 }
 
                 errorMessage.isNotBlank() -> {
+                    val safeError = ErrorSanitizer.redact(errorMessage)
                     ParseErrorSection(
-                        errorMessage = errorMessage,
+                        errorMessage = safeError,
                         onCopyError = {
-                            copyTextToClipboard(context, "MediaSaver 解析错误日志", errorMessage)
-                            Toast.makeText(context, "已复制完整错误日志", Toast.LENGTH_SHORT).show()
+                            ClipboardUtils.copyText(context, "MediaSaver 解析错误日志", safeError)
+                            Toast.makeText(context, "已复制脱敏错误日志", Toast.LENGTH_SHORT).show()
                         },
                         onRetry = { retryKey++ },
                         onDismiss = onDismiss,
@@ -206,7 +227,10 @@ fun ParsePreviewBottomSheet(
 
                 parsedMedia != null -> {
                     val media = parsedMedia!!
-                    val isGalleryOrMixed = media.mediaTypeEnum != MediaType.VIDEO && media.items.isNotEmpty()
+                    val isGalleryOrMixed = (
+                        media.mediaTypeEnum == MediaType.GALLERY ||
+                            media.mediaTypeEnum == MediaType.MIXED
+                        ) && media.items.isNotEmpty()
                     val hasFfmpeg = remember { app.container.engineBridge.getFfmpegBinaryPath() != null }
 
                     // Scrollable preview & selection area (capped height so bottom actions stay pinned!)
@@ -271,6 +295,7 @@ fun ParsePreviewBottomSheet(
                                                 MediaType.VIDEO -> "视频作品"
                                                 MediaType.GALLERY -> "高清图集 · 共 ${media.items.size} 张"
                                                 MediaType.MIXED -> "图文混排 · 共 ${media.items.size} 项"
+                                                MediaType.AUDIO -> "音频作品"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -282,7 +307,7 @@ fun ParsePreviewBottomSheet(
                         }
 
                         if (!isGalleryOrMixed) {
-                            // Video quality selector
+                            // Video/audio quality selector
                             Text(
                                 text = "选择清晰度 / 音频",
                                 style = MaterialTheme.typography.titleSmall,
@@ -402,31 +427,49 @@ fun ParsePreviewBottomSheet(
                             onClick = {
                                 isEnqueuing = true
                                 scope.launch {
-                                    val selectedFormat = if (!isGalleryOrMixed) {
-                                        media.items.getOrNull(selectedQualityIndex)?.formatId
-                                    } else {
-                                        null
+                                    try {
+                                        val selectedItem = if (!isGalleryOrMixed) {
+                                            media.items.getOrNull(selectedQualityIndex)
+                                        } else {
+                                            null
+                                        }
+                                        val selectedFormat = selectedItem?.formatId
+                                        val effectiveMediaType = if (
+                                            !isGalleryOrMixed && selectedItem?.itemType == MediaItemType.AUDIO
+                                        ) {
+                                            MediaType.AUDIO
+                                        } else {
+                                            media.mediaTypeEnum
+                                        }
+                                        val indices = if (isGalleryOrMixed) {
+                                            selectedGalleryIndices.sorted()
+                                        } else {
+                                            null
+                                        }
+                                        val targetUrl = media.resolvedUrl.ifBlank { sanitizedLink.cleanUrl }
+                                        val taskId = DownloadWorker.enqueue(
+                                            context = context,
+                                            url = targetUrl,
+                                            platform = media.platformEnum.takeIf { it != Platform.UNKNOWN }
+                                                ?: sanitizedLink.platform,
+                                            title = media.title,
+                                            author = media.author,
+                                            mediaType = effectiveMediaType,
+                                            thumbnailUrl = media.bestCover,
+                                            formatId = selectedFormat,
+                                            selectedIndices = indices,
+                                        )
+                                        Toast.makeText(context, "已加入后台下载队列", Toast.LENGTH_SHORT).show()
+                                        onEnqueued(taskId)
+                                    } catch (err: Throwable) {
+                                        Toast.makeText(
+                                            context,
+                                            "加入下载队列失败：${ErrorSanitizer.redact(err.message).take(80)}",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    } finally {
+                                        isEnqueuing = false
                                     }
-                                    val indices = if (isGalleryOrMixed) {
-                                        selectedGalleryIndices.sorted()
-                                    } else {
-                                        null
-                                    }
-                                    val targetUrl = media.resolvedUrl.ifBlank { sanitizedLink.cleanUrl }
-                                    val taskId = DownloadWorker.enqueue(
-                                        context = context,
-                                        url = targetUrl,
-                                        platform = media.platformEnum.takeIf { it != Platform.UNKNOWN }
-                                            ?: sanitizedLink.platform,
-                                        title = media.title,
-                                        author = media.author,
-                                        mediaType = media.mediaTypeEnum,
-                                        thumbnailUrl = media.bestCover,
-                                        formatId = selectedFormat,
-                                        selectedIndices = indices,
-                                    )
-                                    Toast.makeText(context, "已加入后台下载队列", Toast.LENGTH_SHORT).show()
-                                    onEnqueued(taskId)
                                 }
                             },
                             modifier = Modifier
@@ -443,6 +486,79 @@ fun ParsePreviewBottomSheet(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnknownDomainConfirmSection(
+    url: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Shield,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "确认解析未知来源链接",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+
+        Text(
+            text = "该链接不属于内置支持的平台（抖音 / B站 / X / Instagram）。为防止意外发起外部请求，请确认是否继续尝试解析：",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = url,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+            ) {
+                Text("取消")
+            }
+            Button(
+                onClick = onConfirm,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1.4f)
+                    .height(46.dp),
+            ) {
+                Text("继续解析")
             }
         }
     }
@@ -495,7 +611,6 @@ private fun GalleryGridTile(
             )
         }
 
-        // Subtle selection dim/tint overlay
         if (selected) {
             Box(
                 modifier = Modifier
@@ -504,7 +619,6 @@ private fun GalleryGridTile(
             )
         }
 
-        // Top-right selection badge
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -522,7 +636,6 @@ private fun GalleryGridTile(
             )
         }
 
-        // Bottom-left type/index badge
         Surface(
             color = Color.Black.copy(alpha = 0.65f),
             shape = RoundedCornerShape(6.dp),
@@ -623,9 +736,4 @@ private fun ParseErrorSection(
             Text("关闭")
         }
     }
-}
-
-fun copyTextToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
 }

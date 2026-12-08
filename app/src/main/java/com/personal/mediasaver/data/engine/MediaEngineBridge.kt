@@ -1,6 +1,7 @@
 package com.personal.mediasaver.data.engine
 
 import android.content.Context
+import androidx.annotation.Keep
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.personal.mediasaver.data.local.SettingsDataStore
@@ -8,14 +9,24 @@ import com.personal.mediasaver.domain.model.DownloadEngineResult
 import com.personal.mediasaver.domain.model.EngineHealth
 import com.personal.mediasaver.domain.model.ParsedMedia
 import com.personal.mediasaver.domain.model.Platform
+import com.personal.mediasaver.domain.sanitizer.ErrorSanitizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
+@Keep
 interface PyProgressCallback {
     fun onProgress(percent: Int)
+}
+
+@Keep
+interface PyCancelToken {
+    fun isCancelled(): Boolean
 }
 
 class MediaEngineBridge(
@@ -28,11 +39,15 @@ class MediaEngineBridge(
         coerceInputValues = true
     }
 
-    private fun ensurePython(): Python {
+    private fun ensurePython(): Python = synchronized(pythonLock) {
         if (!Python.isStarted()) {
             Python.start(AndroidPlatform(context.applicationContext))
         }
-        return Python.getInstance()
+        Python.getInstance()
+    }
+
+    fun prewarmPython() {
+        ensurePython()
     }
 
     /**
@@ -42,21 +57,27 @@ class MediaEngineBridge(
     fun getFfmpegBinaryPath(): String? {
         val nativeDir = context.applicationInfo.nativeLibraryDir ?: return null
         val ffmpegFile = File(nativeDir, "libffmpeg.so")
-        return if (ffmpegFile.exists() && ffmpegFile.isFile) ffmpegFile.absolutePath else null
+        return if (ffmpegFile.exists() && ffmpegFile.isFile && ffmpegFile.canExecute()) {
+            ffmpegFile.absolutePath
+        } else {
+            null
+        }
     }
 
     suspend fun checkHealth(): EngineHealth = withContext(Dispatchers.IO) {
         val ffmpegPath = getFfmpegBinaryPath().orEmpty()
-        runCatching {
+        try {
             val router = ensurePython().getModule("router")
             val rawJson = router.callAttr("health_check", ffmpegPath).toString()
             json.decodeFromString<EngineHealth>(rawJson)
-        }.getOrElse { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             EngineHealth(
                 status = "error",
                 ffmpegAvailable = ffmpegPath.isNotBlank(),
                 ffmpegPath = ffmpegPath,
-                errorMessage = err.stackTraceToString(),
+                errorMessage = ErrorSanitizer.redact(err.stackTraceToString()),
             )
         }
     }
@@ -69,7 +90,17 @@ class MediaEngineBridge(
         val proxyUrl = proxySettings.resolveProxyFor(platform).orEmpty()
         val ffmpegPath = getFfmpegBinaryPath().orEmpty()
 
-        runCatching {
+        val cancelled = AtomicBoolean(false)
+        val completionHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                cancelled.set(true)
+            }
+        }
+        val cancelToken = object : PyCancelToken {
+            override fun isCancelled(): Boolean = cancelled.get()
+        }
+
+        try {
             val router = ensurePython().getModule("router")
             val rawJson = router.callAttr(
                 "parse",
@@ -78,14 +109,27 @@ class MediaEngineBridge(
                 "",
                 proxyUrl,
                 ffmpegPath,
+                cancelToken,
             ).toString()
-            json.decodeFromString<ParsedMedia>(rawJson)
-        }.getOrElse { err ->
+            val parsed = json.decodeFromString<ParsedMedia>(rawJson)
+            if (parsed.errorMessage.isNotBlank()) {
+                parsed.copy(errorMessage = ErrorSanitizer.redact(parsed.errorMessage))
+            } else {
+                parsed
+            }
+        } catch (ce: CancellationException) {
+            cancelled.set(true)
+            throw ce
+        } catch (err: Throwable) {
             ParsedMedia(
                 status = "error",
                 platform = platform.name,
-                errorMessage = "Python 解析异常: ${err.message}\n${err.stackTraceToString()}",
+                errorMessage = ErrorSanitizer.redact(
+                    "Python 解析异常: ${err.message}\n${err.stackTraceToString()}"
+                ),
             )
+        } finally {
+            completionHandle?.dispose()
         }
     }
 
@@ -95,6 +139,7 @@ class MediaEngineBridge(
         outputDir: File,
         formatId: String? = null,
         selectedIndices: List<Int>? = null,
+        cancelToken: PyCancelToken? = null,
         onProgress: (Int) -> Unit = {},
     ): DownloadEngineResult = withContext(Dispatchers.IO) {
         val proxySettings = settingsDataStore.getProxySettings()
@@ -112,7 +157,18 @@ class MediaEngineBridge(
             }
         }
 
-        runCatching {
+        val jobCancelled = AtomicBoolean(false)
+        val completionHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                jobCancelled.set(true)
+            }
+        }
+        val combinedCancelToken = object : PyCancelToken {
+            override fun isCancelled(): Boolean =
+                jobCancelled.get() || (cancelToken?.isCancelled() == true)
+        }
+
+        try {
             outputDir.mkdirs()
             val router = ensurePython().getModule("router")
             val rawJson = router.callAttr(
@@ -126,14 +182,31 @@ class MediaEngineBridge(
                 formatId.orEmpty(),
                 indicesJson,
                 callback,
+                combinedCancelToken,
             ).toString()
-            json.decodeFromString<DownloadEngineResult>(rawJson)
-        }.getOrElse { err ->
+            val result = json.decodeFromString<DownloadEngineResult>(rawJson)
+            if (result.errorMessage.isNotBlank()) {
+                result.copy(errorMessage = ErrorSanitizer.redact(result.errorMessage))
+            } else {
+                result
+            }
+        } catch (ce: CancellationException) {
+            jobCancelled.set(true)
+            throw ce
+        } catch (err: Throwable) {
             DownloadEngineResult(
                 status = "error",
                 platform = platform.name,
-                errorMessage = "Python 下载异常: ${err.message}\n${err.stackTraceToString()}",
+                errorMessage = ErrorSanitizer.redact(
+                    "Python 下载异常: ${err.message}\n${err.stackTraceToString()}"
+                ),
             )
+        } finally {
+            completionHandle?.dispose()
         }
+    }
+
+    companion object {
+        private val pythonLock = Any()
     }
 }

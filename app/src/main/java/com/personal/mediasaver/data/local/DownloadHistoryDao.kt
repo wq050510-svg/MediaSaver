@@ -18,6 +18,9 @@ interface DownloadHistoryDao {
     @Query("SELECT * FROM download_history WHERE taskId = :taskId LIMIT 1")
     suspend fun getByTaskId(taskId: String): DownloadHistoryEntity?
 
+    @Query("SELECT * FROM download_history WHERE status IN ('QUEUED', 'DOWNLOADING', 'EXPORTING')")
+    suspend fun getInProgressTasks(): List<DownloadHistoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: DownloadHistoryEntity): Long
 
@@ -25,7 +28,7 @@ interface DownloadHistoryDao {
         """
         UPDATE download_history
         SET status = :status, progress = :progress
-        WHERE taskId = :taskId
+        WHERE taskId = :taskId AND status IN ('QUEUED', 'DOWNLOADING')
         """
     )
     suspend fun updateProgress(taskId: String, status: String, progress: Int)
@@ -33,9 +36,9 @@ interface DownloadHistoryDao {
     @Query(
         """
         UPDATE download_history
-        SET title = :title,
-            author = :author,
-            mediaType = :mediaType,
+        SET title = CASE WHEN :title != '' THEN :title ELSE title END,
+            author = CASE WHEN :author != '' THEN :author ELSE author END,
+            mediaType = CASE WHEN :mediaType != '' THEN :mediaType ELSE mediaType END,
             thumbnailUrl = CASE WHEN :thumbnailUrl != '' THEN :thumbnailUrl ELSE thumbnailUrl END
         WHERE taskId = :taskId
         """

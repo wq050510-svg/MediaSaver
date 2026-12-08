@@ -12,19 +12,28 @@ import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.personal.mediasaver.MediaSaverApp
 import com.personal.mediasaver.R
+import com.personal.mediasaver.data.engine.PyCancelToken
 import com.personal.mediasaver.data.local.DownloadHistoryEntity
 import com.personal.mediasaver.domain.model.DownloadStatus
 import com.personal.mediasaver.domain.model.MediaType
 import com.personal.mediasaver.domain.model.Platform
-import kotlinx.coroutines.CoroutineScope
+import com.personal.mediasaver.domain.sanitizer.ErrorSanitizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -39,6 +48,18 @@ class DownloadWorker(
     private val notificationManager: NotificationManager
         get() = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val taskId = inputData.getString(KEY_TASK_ID) ?: id.toString()
+        val platform = Platform.fromKey(inputData.getString(KEY_PLATFORM))
+        val title = inputData.getString(KEY_TITLE).orEmpty().ifBlank { "${platform.displayName} 媒体" }
+        return createForegroundInfo(
+            notificationId = computeNotificationId(taskId),
+            title = title,
+            progress = 0,
+            contentText = "正在准备下载…",
+        )
+    }
+
     override suspend fun doWork(): Result {
         val taskId = inputData.getString(KEY_TASK_ID) ?: UUID.randomUUID().toString()
         val sourceUrl = inputData.getString(KEY_URL).orEmpty()
@@ -51,9 +72,13 @@ class DownloadWorker(
             return Result.failure()
         }
 
-        val notificationId = taskId.hashCode() and 0x7FFFFFFF
+        val notificationId = computeNotificationId(taskId)
         val tempDir = File(applicationContext.cacheDir, "downloads/$taskId")
         val dao = container.downloadHistoryDao
+        val cancelled = AtomicBoolean(false)
+        val cancelToken = object : PyCancelToken {
+            override fun isCancelled(): Boolean = cancelled.get() || isStopped
+        }
 
         try {
             runCatching {
@@ -61,42 +86,56 @@ class DownloadWorker(
             }
             dao.updateProgress(taskId, DownloadStatus.DOWNLOADING.name, 2)
 
-            val lastReportedProgress = AtomicInteger(-1)
-            val lastReportedTime = AtomicLong(0L)
-            val updateScope = CoroutineScope(Dispatchers.IO)
-
-            val downloadResult = container.engineBridge.downloadMedia(
-                url = sourceUrl,
-                platform = platform,
-                outputDir = tempDir,
-                formatId = formatId,
-                selectedIndices = selectedIndices,
-                onProgress = { pct ->
-                    val clamped = pct.coerceIn(0, 99)
-                    val now = System.currentTimeMillis()
-                    val prev = lastReportedProgress.get()
-                    if (clamped >= prev + 4 || now - lastReportedTime.get() >= 500L) {
-                        lastReportedProgress.set(clamped)
-                        lastReportedTime.set(now)
-                        updateScope.launch {
-                            dao.updateProgress(taskId, DownloadStatus.DOWNLOADING.name, clamped)
-                            runCatching {
-                                setForeground(
-                                    createForegroundInfo(
-                                        notificationId = notificationId,
-                                        title = initialTitle,
-                                        progress = clamped,
-                                        contentText = "正在下载 ($clamped%)",
-                                    )
+            val downloadResult = coroutineScope {
+                val progressChannel = Channel<Int>(Channel.CONFLATED)
+                val progressJob = launch(Dispatchers.IO) {
+                    for (pct in progressChannel) {
+                        dao.updateProgress(taskId, DownloadStatus.DOWNLOADING.name, pct)
+                        runCatching {
+                            setForeground(
+                                createForegroundInfo(
+                                    notificationId = notificationId,
+                                    title = initialTitle,
+                                    progress = pct,
+                                    contentText = "正在下载 ($pct%)",
                                 )
-                            }
+                            )
                         }
                     }
-                },
-            )
+                }
+
+                val lastReportedProgress = AtomicInteger(-1)
+                val lastReportedTime = AtomicLong(0L)
+
+                try {
+                    container.engineBridge.downloadMedia(
+                        url = sourceUrl,
+                        platform = platform,
+                        outputDir = tempDir,
+                        formatId = formatId,
+                        selectedIndices = selectedIndices,
+                        cancelToken = cancelToken,
+                        onProgress = { pct ->
+                            val clamped = pct.coerceIn(0, 99)
+                            val now = System.currentTimeMillis()
+                            val prev = lastReportedProgress.get()
+                            if (clamped >= prev + 4 || now - lastReportedTime.get() >= 500L) {
+                                lastReportedProgress.set(clamped)
+                                lastReportedTime.set(now)
+                                progressChannel.trySend(clamped)
+                            }
+                        },
+                    )
+                } finally {
+                    progressChannel.close()
+                    progressJob.cancelAndJoin()
+                }
+            }
 
             if (!downloadResult.isSuccess) {
-                val errLog = downloadResult.errorMessage.ifBlank { "未知下载错误，未获取到任何媒体文件。" }
+                val errLog = ErrorSanitizer.redact(
+                    downloadResult.errorMessage.ifBlank { "未知下载错误，未获取到任何媒体文件。" }
+                )
                 dao.markFailed(taskId, errLog)
                 postFinalNotification(
                     notificationId = notificationId,
@@ -124,6 +163,8 @@ class DownloadWorker(
                 files = downloadResult.files,
                 titleHint = finalTitle,
                 platformKey = platform.key,
+                expectedRootDir = tempDir,
+                uniqueToken = taskId.take(6),
             )
 
             if (exported.isEmpty()) {
@@ -147,13 +188,23 @@ class DownloadWorker(
                 content = "共保存 ${exported.size} 个媒体文件",
             )
             return Result.success()
+        } catch (ce: CancellationException) {
+            cancelled.set(true)
+            withContext(NonCancellable) {
+                runCatching { dao.markFailed(taskId, "下载任务已取消") }
+                runCatching { notificationManager.cancel(notificationId) }
+            }
+            throw ce
         } catch (err: Throwable) {
-            val log = err.stackTraceToString()
-            dao.markFailed(taskId, log)
+            val safeLog = ErrorSanitizer.redact(err.stackTraceToString())
+            val safeSummary = ErrorSanitizer.redact(err.message ?: "请查看错误日志").take(120)
+            withContext(NonCancellable) {
+                runCatching { dao.markFailed(taskId, safeLog) }
+            }
             postFinalNotification(
                 notificationId = notificationId,
                 title = "下载异常：$initialTitle",
-                content = err.message ?: "请查看错误日志",
+                content = safeSummary,
             )
             return Result.failure()
         } finally {
@@ -209,7 +260,7 @@ class DownloadWorker(
         runCatching {
             val notification = buildNotification(
                 title = title,
-                contentText = content,
+                contentText = ErrorSanitizer.redact(content),
                 progress = null,
                 ongoing = false,
             )
@@ -219,16 +270,20 @@ class DownloadWorker(
 
     companion object {
         const val NOTIFICATION_CHANNEL_ID = "media_saver_downloads"
+        const val TAG_ALL_DOWNLOADS = "media_download_all"
+        const val TASK_TAG_PREFIX = "media_download_"
 
         private const val KEY_TASK_ID = "task_id"
         private const val KEY_URL = "url"
         private const val KEY_PLATFORM = "platform"
         private const val KEY_TITLE = "title"
-        private const val KEY_AUTHOR = "author"
-        private const val KEY_MEDIA_TYPE = "media_type"
-        private const val KEY_THUMBNAIL = "thumbnail"
         private const val KEY_FORMAT_ID = "format_id"
         private const val KEY_SELECTED_INDICES = "selected_indices"
+
+        fun taskTag(taskId: String): String = "$TASK_TAG_PREFIX$taskId"
+
+        internal fun computeNotificationId(taskId: String): Int =
+            ((taskId.hashCode() and 0x3FFFFFFE) + 2)
 
         suspend fun enqueue(
             context: Context,
@@ -259,14 +314,12 @@ class DownloadWorker(
                 )
             )
 
+            // Keep WorkManager Data compact (well below the 10 KB cap)
             val inputBuilder = Data.Builder()
                 .putString(KEY_TASK_ID, taskId)
                 .putString(KEY_URL, url)
                 .putString(KEY_PLATFORM, platform.key)
-                .putString(KEY_TITLE, title)
-                .putString(KEY_AUTHOR, author)
-                .putString(KEY_MEDIA_TYPE, mediaType.name)
-                .putString(KEY_THUMBNAIL, thumbnailUrl)
+                .putString(KEY_TITLE, title.take(200))
 
             if (!formatId.isNullOrBlank()) {
                 inputBuilder.putString(KEY_FORMAT_ID, formatId)
@@ -282,7 +335,9 @@ class DownloadWorker(
             val request = OneTimeWorkRequestBuilder<DownloadWorker>()
                 .setInputData(inputBuilder.build())
                 .setConstraints(constraints)
-                .addTag("media_download_$taskId")
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .addTag(TAG_ALL_DOWNLOADS)
+                .addTag(taskTag(taskId))
                 .build()
 
             WorkManager.getInstance(context.applicationContext).enqueue(request)

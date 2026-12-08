@@ -1,6 +1,5 @@
 package com.personal.mediasaver.ui.main
 
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -67,9 +66,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,13 +81,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.work.WorkManager
 import coil.compose.AsyncImage
 import com.personal.mediasaver.MediaSaverApp
 import com.personal.mediasaver.domain.model.DownloadStatus
@@ -95,10 +93,11 @@ import com.personal.mediasaver.domain.model.DownloadTask
 import com.personal.mediasaver.domain.model.MediaType
 import com.personal.mediasaver.domain.model.Platform
 import com.personal.mediasaver.domain.model.ThemeMode
+import com.personal.mediasaver.domain.sanitizer.ErrorSanitizer
 import com.personal.mediasaver.domain.sanitizer.SanitizedLink
 import com.personal.mediasaver.domain.sanitizer.UrlSanitizer
+import com.personal.mediasaver.ui.common.ClipboardUtils
 import com.personal.mediasaver.ui.share.ParsePreviewBottomSheet
-import com.personal.mediasaver.ui.share.copyTextToClipboard
 import com.personal.mediasaver.ui.theme.platformAccent
 import com.personal.mediasaver.worker.DownloadWorker
 import kotlinx.coroutines.flow.map
@@ -106,6 +105,10 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private val HISTORY_TIME_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,13 +119,14 @@ fun HomeScreen(
     val context = LocalContext.current
     val app = context.applicationContext as MediaSaverApp
     val scope = rememberCoroutineScope()
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val windowInfo = LocalWindowInfo.current
 
     var inputText by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf<Platform?>(null) }
     var clipboardSuggestion by remember { mutableStateOf<SanitizedLink?>(null) }
     var lastDismissedClipboardUrl by remember { mutableStateOf("") }
     var previewLink by remember { mutableStateOf<SanitizedLink?>(null) }
+    var previewRequestId by remember { mutableLongStateOf(0L) }
     var showClearAllDialog by remember { mutableStateOf(false) }
 
     val historyFlow = remember(selectedFilter) {
@@ -136,21 +140,21 @@ fun HomeScreen(
     }
     val historyItems by historyFlow.collectAsState(initial = emptyList())
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val clip = readClipboardText(context)
-                val sanitized = UrlSanitizer.extractAndSanitize(clip)
-                if (sanitized != null &&
-                    sanitized.platform != Platform.UNKNOWN &&
-                    sanitized.cleanUrl != lastDismissedClipboardUrl
-                ) {
-                    clipboardSuggestion = sanitized
-                }
+    // Android 10+ grants clipboard read access once window gains focus; also clears stale suggestions
+    LaunchedEffect(windowInfo.isWindowFocused) {
+        if (windowInfo.isWindowFocused) {
+            val clip = ClipboardUtils.readText(context)
+            val sanitized = UrlSanitizer.extractAndSanitize(clip)
+            clipboardSuggestion = if (
+                sanitized != null &&
+                sanitized.platform != Platform.UNKNOWN &&
+                sanitized.cleanUrl != lastDismissedClipboardUrl
+            ) {
+                sanitized
+            } else {
+                null
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun triggerParseFromText(raw: String) {
@@ -159,6 +163,7 @@ fun HomeScreen(
             Toast.makeText(context, "未识别到有效链接（支持抖音、B站、X、Instagram 或 BV 号）", Toast.LENGTH_SHORT).show()
         } else {
             previewLink = sanitized
+            previewRequestId += 1L
         }
     }
 
@@ -303,6 +308,7 @@ fun HomeScreen(
                                     lastDismissedClipboardUrl = detected.cleanUrl
                                     clipboardSuggestion = null
                                     previewLink = detected
+                                    previewRequestId += 1L
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -327,7 +333,6 @@ fun HomeScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        // Supported platform accent pills
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -346,7 +351,7 @@ fun HomeScreen(
                                             .background(accent.dot),
                                     )
                                     Text(
-                                        text = if (platform == Platform.X) "X" else platform.displayName,
+                                        text = platform.shortName,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -394,9 +399,9 @@ fun HomeScreen(
                         ) {
                             FilledTonalButton(
                                 onClick = {
-                                    val clip = readClipboardText(context)
+                                    val clip = ClipboardUtils.readText(context)
                                     if (clip.isNullOrBlank()) {
-                                        Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "剪贴板为空或受隐私保护", Toast.LENGTH_SHORT).show()
                                     } else {
                                         inputText = clip
                                         triggerParseFromText(clip)
@@ -519,7 +524,7 @@ fun HomeScreen(
                                     selectedContainerColor = accent.container,
                                     selectedLabelColor = accent.onContainer,
                                 ),
-                                label = { Text(if (platform == Platform.X) "X" else platform.displayName) },
+                                label = { Text(platform.shortName) },
                             )
                         }
                     }
@@ -538,12 +543,13 @@ fun HomeScreen(
                         isDarkTheme = isDarkTheme,
                         onOpenGallery = { openInSystemGallery(context, task) },
                         onCopyLink = {
-                            copyTextToClipboard(context, "原链接", task.sourceUrl)
+                            ClipboardUtils.copyText(context, "原链接", task.sourceUrl)
                             Toast.makeText(context, "已复制原链接", Toast.LENGTH_SHORT).show()
                         },
                         onCopyError = {
-                            copyTextToClipboard(context, "MediaSaver 下载错误日志", task.errorLog)
-                            Toast.makeText(context, "已复制完整错误日志", Toast.LENGTH_SHORT).show()
+                            val safeError = ErrorSanitizer.redact(task.errorLog)
+                            ClipboardUtils.copyText(context, "MediaSaver 下载错误日志", safeError)
+                            Toast.makeText(context, "已复制脱敏错误日志", Toast.LENGTH_SHORT).show()
                         },
                         onRetry = {
                             scope.launch {
@@ -561,6 +567,8 @@ fun HomeScreen(
                         },
                         onDelete = {
                             scope.launch {
+                                WorkManager.getInstance(context.applicationContext)
+                                    .cancelAllWorkByTag(DownloadWorker.taskTag(task.taskId))
                                 app.container.downloadHistoryDao.deleteById(task.id)
                             }
                         },
@@ -574,12 +582,14 @@ fun HomeScreen(
         AlertDialog(
             onDismissRequest = { showClearAllDialog = false },
             title = { Text("清空下载记录？") },
-            text = { Text("仅清理应用内的历史记录列表，已保存到手机相册的视频、图片与音频不会被删除。") },
+            text = { Text("将取消未完成的后台任务并清理应用内历史记录列表，已保存到手机相册的视频、图片与音频不会被删除。") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showClearAllDialog = false
                         scope.launch {
+                            WorkManager.getInstance(context.applicationContext)
+                                .cancelAllWorkByTag(DownloadWorker.TAG_ALL_DOWNLOADS)
                             app.container.downloadHistoryDao.clearAll()
                             Toast.makeText(context, "已清空历史记录", Toast.LENGTH_SHORT).show()
                         }
@@ -599,6 +609,7 @@ fun HomeScreen(
     previewLink?.let { link ->
         ParsePreviewBottomSheet(
             sanitizedLink = link,
+            requestId = previewRequestId,
             isDarkTheme = isDarkTheme,
             onDismiss = { previewLink = null },
             onEnqueued = {
@@ -737,7 +748,7 @@ private fun DownloadHistoryCard(
                         )
                     } else {
                         Text(
-                            text = task.platform.displayName.take(2),
+                            text = task.platform.shortName.take(2),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -752,11 +763,7 @@ private fun DownloadHistoryCard(
                             .padding(4.dp),
                     ) {
                         Text(
-                            text = when (task.mediaType) {
-                                MediaType.VIDEO -> "视频"
-                                MediaType.GALLERY -> "图集"
-                                MediaType.MIXED -> "混排"
-                            },
+                            text = task.mediaType.label,
                             color = Color.White,
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
@@ -777,7 +784,7 @@ private fun DownloadHistoryCard(
                             shape = RoundedCornerShape(6.dp),
                         ) {
                             Text(
-                                text = if (task.platform == Platform.X) "X" else task.platform.displayName,
+                                text = task.platform.shortName,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = accent.onContainer,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -826,7 +833,7 @@ private fun DownloadHistoryCard(
                             DownloadStatus.FAILED -> Triple(
                                 Icons.Rounded.ErrorOutline,
                                 MaterialTheme.colorScheme.error,
-                                "失败：${task.errorLog.lineSequence().firstOrNull().orEmpty().take(50)}",
+                                "失败：${ErrorSanitizer.redact(task.errorLog).lineSequence().firstOrNull().orEmpty().take(50)}",
                             )
                         }
                         Icon(
@@ -926,13 +933,6 @@ private fun DownloadHistoryCard(
     }
 }
 
-private fun readClipboardText(context: Context): String? {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
-    val clip = cm.primaryClip ?: return null
-    if (clip.itemCount == 0) return null
-    return clip.getItemAt(0).coerceToText(context)?.toString()
-}
-
 private fun openInSystemGallery(context: Context, task: DownloadTask) {
     if (task.primaryContentUri.isBlank()) return
     val uri = runCatching { Uri.parse(task.primaryContentUri) }.getOrNull() ?: return
@@ -940,6 +940,7 @@ private fun openInSystemGallery(context: Context, task: DownloadTask) {
         when (task.mediaType) {
             MediaType.VIDEO -> "video/*"
             MediaType.GALLERY -> "image/*"
+            MediaType.AUDIO -> "audio/*"
             MediaType.MIXED -> "*/*"
         }
     }
@@ -955,5 +956,7 @@ private fun openInSystemGallery(context: Context, task: DownloadTask) {
 }
 
 private fun formatHistoryTime(epochMillis: Long): String {
-    return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(epochMillis))
+    val formatter = HISTORY_TIME_FORMAT.get()
+        ?: SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+    return formatter.format(Date(epochMillis))
 }

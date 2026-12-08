@@ -59,7 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -71,6 +70,7 @@ import com.personal.mediasaver.domain.model.AppearanceSettings
 import com.personal.mediasaver.domain.model.EngineHealth
 import com.personal.mediasaver.domain.model.ProxySettings
 import com.personal.mediasaver.domain.model.ThemeMode
+import com.personal.mediasaver.domain.sanitizer.ErrorSanitizer
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -84,8 +84,10 @@ fun SettingsScreen(
 
     val appearance by app.container.settingsDataStore.appearanceSettingsFlow
         .collectAsState(initial = AppearanceSettings())
-    val proxySettings by app.container.settingsDataStore.proxySettingsFlow
-        .collectAsState(initial = ProxySettings())
+    // Use initial = null to prevent first-frame race overwriting loaded saved proxy URL
+    val proxySettingsState by app.container.settingsDataStore.proxySettingsFlow
+        .collectAsState(initial = null)
+    val proxySettings = proxySettingsState ?: ProxySettings()
 
     var proxyInput by remember { mutableStateOf("") }
     var proxyInputInitialized by remember { mutableStateOf(false) }
@@ -93,9 +95,10 @@ fun SettingsScreen(
     var checkingHealth by remember { mutableStateOf(true) }
     var healthRefreshTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(proxySettings.proxyUrl) {
-        if (!proxyInputInitialized) {
-            proxyInput = proxySettings.proxyUrl
+    LaunchedEffect(proxySettingsState) {
+        val loaded = proxySettingsState
+        if (loaded != null && !proxyInputInitialized) {
+            proxyInput = loaded.proxyUrl
             proxyInputInitialized = true
         }
     }
@@ -106,7 +109,9 @@ fun SettingsScreen(
         checkingHealth = false
     }
 
-    val isProxyValid = proxyInput.isBlank() || ProxySettings.isValidProxyUrl(proxyInput)
+    val trimmedInput = proxyInput.trim()
+    val isProxyValid = trimmedInput.isEmpty() || ProxySettings.isValidProxyUrl(trimmedInput)
+    val canSaveProxy = isProxyValid && (trimmedInput.isNotEmpty() || proxySettings.proxyUrl.isNotEmpty())
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -210,7 +215,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("启用网络代理", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "透传至 requests / yt-dlp / gallery-dl 端侧引擎",
+                            "透传至 requests / yt-dlp / gallery-dl 端侧引擎与封面加载",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -239,9 +244,11 @@ fun SettingsScreen(
                     ),
                     supportingText = {
                         if (!isProxyValid) {
-                            Text("格式无效，请输入 http:// 或 socks5:// 开头加端口")
+                            Text("格式无效，请输入 http(s):// 或 socks5(h):// 开头加合法端口 (1-65535)")
+                        } else if (proxySettings.proxyUrl.isNotBlank()) {
+                            Text("当前已保存：${ErrorSanitizer.maskProxyUrl(proxySettings.proxyUrl)}（留空保存可清除）")
                         } else {
-                            Text("支持 http:// 与 socks5://，例如 socks5://127.0.0.1:10808")
+                            Text("支持 http(s):// 与 socks5(h)://，例如 socks5://127.0.0.1:10808")
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -252,16 +259,17 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     Button(
-                        enabled = proxyInput.isNotBlank() && ProxySettings.isValidProxyUrl(proxyInput),
+                        enabled = canSaveProxy,
                         shape = RoundedCornerShape(12.dp),
                         onClick = {
                             scope.launch {
-                                app.container.settingsDataStore.updateProxySettings(proxyUrl = proxyInput.trim())
-                                Toast.makeText(context, "代理地址已保存", Toast.LENGTH_SHORT).show()
+                                app.container.settingsDataStore.updateProxySettings(proxyUrl = trimmedInput)
+                                val toastText = if (trimmedInput.isEmpty()) "代理地址已清除" else "代理地址已保存"
+                                Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
                             }
                         },
                     ) {
-                        Text("保存代理地址")
+                        Text(if (trimmedInput.isEmpty() && proxySettings.proxyUrl.isNotEmpty()) "清除代理地址" else "保存代理地址")
                     }
                 }
 
@@ -320,7 +328,6 @@ fun SettingsScreen(
                 } else {
                     val health = engineHealth
                     if (health != null) {
-                        // Compact 2x2 version grid
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -336,7 +343,6 @@ fun SettingsScreen(
                             EngineMetricTile("requests", health.requestsVersion, Modifier.weight(1f))
                         }
 
-                        // FFmpeg Status Banner
                         val bannerContainer = if (health.ffmpegAvailable) {
                             MaterialTheme.colorScheme.tertiaryContainer
                         } else {

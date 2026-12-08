@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path
+        name="movies_mediasaver"
+        path="Movies/MediaSaver/" />
+    <external-path
+        name="pictures_mediasaver"
+        path="Pictures/MediaSaver/" />
+    <external-path
+        name="music_mediasaver"
+        path="Music/MediaSaver/" />
+</paths>

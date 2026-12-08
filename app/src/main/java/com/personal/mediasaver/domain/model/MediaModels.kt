@@ -2,16 +2,19 @@ package com.personal.mediasaver.domain.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.net.URI
 
-enum class MediaType {
-    VIDEO,
-    GALLERY,
-    MIXED;
+enum class MediaType(val label: String) {
+    VIDEO("视频"),
+    GALLERY("图集"),
+    MIXED("混排"),
+    AUDIO("音频");
 
     companion object {
         fun fromRaw(raw: String?): MediaType = when (raw?.trim()?.uppercase()) {
             "GALLERY" -> GALLERY
             "MIXED" -> MIXED
+            "AUDIO" -> AUDIO
             else -> VIDEO
         }
     }
@@ -170,19 +173,27 @@ data class ProxySettings(
     }
 
     companion object {
-        private val PROXY_REGEX = Regex(
-            pattern = "^(https?|socks5h?)://[^\\s/@]+(:[^\\s/@]+)?@?[^\\s/:]+:\\d{1,5}/?$",
-            option = RegexOption.IGNORE_CASE
-        )
+        private val ALLOWED_SCHEMES = setOf("http", "https", "socks5", "socks5h")
 
         fun isValidProxyUrl(input: String): Boolean {
             val trimmed = input.trim()
             if (trimmed.isEmpty()) return false
-            val lower = trimmed.lowercase()
-            if (!lower.startsWith("http://") && !lower.startsWith("socks5://") && !lower.startsWith("socks5h://")) {
+            if (trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
                 return false
             }
-            return PROXY_REGEX.matches(trimmed)
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme !in ALLOWED_SCHEMES) return false
+
+            val host = uri.host ?: return false
+            if (host.isBlank() || host == "[]") return false
+            if (uri.port !in 1..65535) return false
+
+            val path = uri.rawPath.orEmpty()
+            if (path.isNotEmpty() && path != "/") return false
+            if (uri.rawQuery != null || uri.rawFragment != null) return false
+
+            return true
         }
     }
 }

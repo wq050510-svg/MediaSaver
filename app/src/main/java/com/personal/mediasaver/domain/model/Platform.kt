@@ -3,31 +3,37 @@ package com.personal.mediasaver.domain.model
 enum class Platform(
     val key: String,
     val displayName: String,
+    val shortName: String,
     val defaultOverseasProxy: Boolean,
 ) {
     DOUYIN(
         key = "douyin",
         displayName = "抖音",
+        shortName = "抖音",
         defaultOverseasProxy = false,
     ),
     BILIBILI(
         key = "bilibili",
         displayName = "B站",
+        shortName = "B站",
         defaultOverseasProxy = false,
     ),
     X(
         key = "x",
         displayName = "X (Twitter)",
+        shortName = "X",
         defaultOverseasProxy = true,
     ),
     INSTAGRAM(
         key = "instagram",
         displayName = "Instagram",
+        shortName = "Instagram",
         defaultOverseasProxy = true,
     ),
     UNKNOWN(
         key = "unknown",
         displayName = "未知平台",
+        shortName = "未知",
         defaultOverseasProxy = false,
     );
 
