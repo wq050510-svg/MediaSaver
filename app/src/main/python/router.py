@@ -60,6 +60,13 @@ def _detect_platform(url):
     ):
         return "BILIBILI"
     if (
+        host in ("youtube.com", "youtu.be", "youtube-nocookie.com")
+        or host.endswith(".youtube.com")
+        or host.endswith(".youtu.be")
+        or host.endswith(".youtube-nocookie.com")
+    ):
+        return "YOUTUBE"
+    if (
         host in ("x.com", "twitter.com", "t.co", "vxtwitter.com", "fxtwitter.com", "fixupx.com")
         or host.endswith(".x.com")
         or host.endswith(".twitter.com")
@@ -141,6 +148,19 @@ def _is_bilibili_dynamic_url(url):
     return "/opus/" in lower or "t.bilibili.com" in lower or "/dynamic/" in lower
 
 
+def _ensure_native_lib_env(ffmpeg_path):
+    lib_dir = os.path.dirname(os.path.abspath(ffmpeg_path))
+    env = os.environ.copy()
+    existing = env.get("LD_LIBRARY_PATH", "")
+    parts = [p for p in existing.split(":") if p]
+    if lib_dir not in parts:
+        new_ld = f"{lib_dir}:{existing}" if existing else lib_dir
+        env["LD_LIBRARY_PATH"] = new_ld
+        # Propagate to child processes spawned by yt-dlp (libffmpeg.so / libffprobe.so)
+        os.environ["LD_LIBRARY_PATH"] = new_ld
+    return env
+
+
 def _verify_ffmpeg(ffmpeg_path):
     if not ffmpeg_path or not isinstance(ffmpeg_path, str):
         return False
@@ -151,10 +171,12 @@ def _verify_ffmpeg(ffmpeg_path):
     ok = False
     if os.path.isfile(ffmpeg_path):
         try:
+            env = _ensure_native_lib_env(ffmpeg_path)
             proc = subprocess.run(
                 [ffmpeg_path, "-version"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                env=env,
                 timeout=5,
                 check=False,
             )
@@ -218,14 +240,15 @@ def _error_response(platform, message):
 
 
 def _get_engine_chain(platform, resolved_url, format_id=""):
-    if (format_id or "").strip() == "bestaudio/best":
+    fid = (format_id or "").strip()
+    if fid == "bestaudio/best" and platform != "DOUYIN":
+        return ["ytdlp"]
+    if platform == "YOUTUBE":
         return ["ytdlp"]
     if platform in ("X", "INSTAGRAM"):
         return ["gallery", "ytdlp"]
     if platform == "DOUYIN":
-        if _is_douyin_note_url(resolved_url):
-            return ["douyin_note", "ytdlp"]
-        return ["ytdlp", "douyin_note"]
+        return ["douyin_note", "ytdlp"]
     if platform == "BILIBILI":
         if _is_bilibili_dynamic_url(resolved_url):
             return ["gallery", "ytdlp"]
@@ -234,12 +257,17 @@ def _get_engine_chain(platform, resolved_url, format_id=""):
 
 
 def _sanitize_format_id_for_engine(engine, format_id, is_fallback=False):
+    fid = (format_id or "").strip()
     if engine == "ytdlp":
-        cleaned = ytdlp_adapter._sanitize_ytdlp_format_id(format_id)
+        cleaned = ytdlp_adapter._sanitize_ytdlp_format_id(fid)
         if is_fallback and cleaned.isdigit():
             # Ignore ambiguous bare numeric IDs when falling back from another adapter
             return ""
         return cleaned
+    if engine == "douyin_note":
+        if fid.lower().startswith("dy:") or fid == "bestaudio/best":
+            return fid
+        return ""
     return ""
 
 
@@ -300,6 +328,7 @@ def _run_download_engine(
             output_dir=output_dir,
             cookie_file=cookie_file,
             proxy=proxy,
+            format_id=format_id,
             selected_indices=selected_indices,
             progress_callback=progress_callback,
             cancel_token=cancel_token,
@@ -452,7 +481,7 @@ def download(
         common.emit_progress(progress_callback, 5)
         verified_ffmpeg = ffmpeg_path if _verify_ffmpeg(ffmpeg_path) else ""
         engine_chain = _get_engine_chain(resolved_platform, resolved_url, format_id=format_id)
-        audio_only = (format_id or "").strip() == "bestaudio/best"
+        audio_only = (format_id or "").strip() in ("bestaudio/best", "dy:bgm_audio")
 
         accepted_result = None
         accepted_files = []

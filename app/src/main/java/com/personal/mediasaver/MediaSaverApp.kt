@@ -163,6 +163,9 @@ class MediaSaverApp : Application(), ImageLoaderFactory {
             host == "twimg.com" || host.endsWith(".twimg.com") ||
                 host == "twitter.com" || host.endsWith(".twitter.com") ||
                 host == "x.com" || host.endsWith(".x.com") -> "https://x.com/"
+            host == "ytimg.com" || host.endsWith(".ytimg.com") ||
+                host == "ggpht.com" || host.endsWith(".ggpht.com") ||
+                host == "youtube.com" || host.endsWith(".youtube.com") -> "https://www.youtube.com/"
             else -> null
         }
         if (referer != null && original.header("Referer") == null) {
@@ -247,6 +250,11 @@ class MediaSaverApp : Application(), ImageLoaderFactory {
             "instagram.com",
             "instagr.am",
             "fbcdn.net",
+            "ytimg.com",
+            "ggpht.com",
+            "youtube.com",
+            "youtu.be",
+            "googleusercontent.com",
         )
 
         internal fun isOverseasImageHost(host: String): Boolean {

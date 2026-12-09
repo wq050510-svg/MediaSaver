@@ -200,6 +200,44 @@ class TestCommon(unittest.TestCase):
             self.assertFalse(os.path.exists(dest))
             self.assertFalse(os.path.exists(dest + ".part"))
 
+    def test_download_stream_to_file_rejects_html_when_enabled(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest1 = os.path.join(tmpdir, "vid1.mp4")
+            html_ct_session = _FakeSession(
+                _FakeResponse(
+                    chunks=[b"<html><body>verify</body></html>"],
+                    headers={"Content-Type": "text/html; charset=utf-8"},
+                )
+            )
+            with self.assertRaises(IOError):
+                common.download_stream_to_file(
+                    session=html_ct_session,
+                    url="https://cdn.example.com/vid1.mp4",
+                    dest_path=dest1,
+                    output_dir=tmpdir,
+                    reject_html=True,
+                )
+            self.assertFalse(os.path.exists(dest1))
+            self.assertFalse(os.path.exists(dest1 + ".part"))
+
+            dest2 = os.path.join(tmpdir, "vid2.mp4")
+            html_body_session = _FakeSession(
+                _FakeResponse(
+                    chunks=[b"  <!DOCTYPE html><html>blocked</html>"],
+                    headers={"Content-Type": "application/octet-stream"},
+                )
+            )
+            with self.assertRaises(IOError):
+                common.download_stream_to_file(
+                    session=html_body_session,
+                    url="https://cdn.example.com/vid2.mp4",
+                    dest_path=dest2,
+                    output_dir=tmpdir,
+                    reject_html=True,
+                )
+            self.assertFalse(os.path.exists(dest2))
+            self.assertFalse(os.path.exists(dest2 + ".part"))
+
     def test_build_session_context_manager(self):
         with common.build_session(
             proxy="http://127.0.0.1:7890",

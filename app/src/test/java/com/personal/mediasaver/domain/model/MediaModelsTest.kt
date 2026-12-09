@@ -1,5 +1,6 @@
 package com.personal.mediasaver.domain.model
 
+import com.personal.mediasaver.MediaSaverApp
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,7 +47,24 @@ class MediaModelsTest {
         assertEquals("X", Platform.X.shortName)
         assertEquals("抖音", Platform.DOUYIN.shortName)
         assertEquals("B站", Platform.BILIBILI.shortName)
+        assertEquals("YouTube", Platform.YOUTUBE.shortName)
         assertEquals("Instagram", Platform.INSTAGRAM.shortName)
+        assertTrue(Platform.YOUTUBE.defaultOverseasProxy)
+        assertTrue(Platform.supportedPlatforms.contains(Platform.YOUTUBE))
+    }
+
+    @Test
+    fun `formats ParsedMedia duration and identifies overseas YouTube image hosts`() {
+        assertEquals("", ParsedMedia(duration = 0).formattedDuration)
+        assertEquals("00:18", ParsedMedia(duration = 18).formattedDuration)
+        assertEquals("04:05", ParsedMedia(duration = 245).formattedDuration)
+        assertEquals("1:01:01", ParsedMedia(duration = 3661).formattedDuration)
+
+        assertTrue(MediaSaverApp.isOverseasImageHost("i.ytimg.com"))
+        assertTrue(MediaSaverApp.isOverseasImageHost("yt3.ggpht.com"))
+        assertTrue(MediaSaverApp.isOverseasImageHost("youtu.be"))
+        assertFalse(MediaSaverApp.isOverseasImageHost("i0.hdslb.com"))
+        assertFalse(MediaSaverApp.isOverseasImageHost("p3-sign.douyinpic.com"))
     }
 
     @Test

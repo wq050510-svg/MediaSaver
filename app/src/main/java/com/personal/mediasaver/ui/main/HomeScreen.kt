@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -110,7 +112,7 @@ private val HISTORY_TIME_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     isDarkTheme: Boolean,
@@ -160,7 +162,7 @@ fun HomeScreen(
     fun triggerParseFromText(raw: String) {
         val sanitized = UrlSanitizer.extractAndSanitize(raw)
         if (sanitized == null) {
-            Toast.makeText(context, "未识别到有效链接（支持抖音、B站、X、Instagram 或 BV 号）", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "未识别到有效链接（支持抖音、B站、YouTube、X、Instagram 或 BV 号）", Toast.LENGTH_SHORT).show()
         } else {
             previewLink = sanitized
             previewRequestId += 1L
@@ -333,10 +335,10 @@ fun HomeScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Platform.supportedPlatforms.forEach { platform ->
                                 val accent = platformAccent(platform, isDarkTheme)

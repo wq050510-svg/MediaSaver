@@ -42,8 +42,8 @@ flowchart TD
         ROUTER["router.py\n(统一入口 · 5 跳防 SSRF 短链解析 · 引擎链回退与目录清理 · FFmpeg 探针缓存)"]
         COMMON["common.py\n(SSRF 校验 · 凭据脱敏 · Retry Session · 原子 .part 下载 · 显式 MIME 分类)"]
         GDL["gallery_adapter.py\n(_GDL_LOCK 全局配置互斥 · image-range 1-50 · HLS 交还 yt-dlp)"]
-        YTDLP["ytdlp_adapter.py\n(playlistend 30 · playlist_items · 取消钩子 · FFmpeg DASH 混流)"]
-        DY["douyin_note.py\n(5MB 有界流 · JSONDecoder.raw_decode · Live Photo 视频提取)"]
+        YTDLP["ytdlp_adapter.py\n(playlistend 30 · YouTube 4K/H.264 排序与回退 · 取消钩子 · FFmpeg DASH 混流)"]
+        DY["douyin_note.py\n(5MB 有界流 · raw_decode · 无水印视频提取 · 多镜像回退 · 图文/实况/BGM)"]
         FFMPEG["nativeLibraryDir/libffmpeg.so\n(只读可执行 · Android 10+ W^X 合规)"]
     end
 
@@ -81,13 +81,12 @@ flowchart TD
     RESOLVE --> DETECT
 
     DETECT --> CHAIN{"按平台与意图构建引擎链"}
-    CHAIN -->|"bestaudio/best"| C_AUD["[ytdlp]"]
+    CHAIN -->|"bestaudio/best (非抖音)"| C_AUD["[ytdlp]"]
     CHAIN -->|"X / IG / B站动态"| C_GDL["[gallery_adapter → ytdlp_adapter]"]
-    CHAIN -->|"抖音 /note/ /slides/"| C_DYN["[douyin_note → ytdlp_adapter]"]
-    CHAIN -->|"抖音视频"| C_DYV["[ytdlp_adapter → douyin_note]"]
-    CHAIN -->|"B站视频 / 其他"| C_YT["[ytdlp_adapter]"]
+    CHAIN -->|"抖音视频 / 图文 / 实况"| C_DYN["[douyin_note → ytdlp_adapter]"]
+    CHAIN -->|"YouTube / B站视频 / 其他"| C_YT["[ytdlp_adapter]"]
 
-    C_AUD & C_GDL & C_DYN & C_DYV & C_YT --> RUN["执行当前引擎\n• gallery_dl 持 _GDL_LOCK 互斥\n• 非本引擎 format_id (gdl:/dy:/ig:) 自动隔离\n• 流式写入 *.part → 校验长度 → os.replace"]
+    C_AUD & C_GDL & C_DYN & C_YT --> RUN["执行当前引擎\n• gallery_dl 持 _GDL_LOCK 互斥\n• 非本引擎 format_id (gdl:/dy:/ig:) 自动隔离\n• 流式写入 *.part → HTML 拦截 → 校验长度 → os.replace"]
 
     RUN --> CHECK{"result.status == 'ok' 且\n_scan_output_files 非空?"}
     CHECK -->|"是"| DONE["跳过软链与非媒体文件 (.vtt/.part/.json)\n输出标准 JSON (支持 AUDIO/VIDEO/GALLERY/MIXED)"]
@@ -152,6 +151,6 @@ sequenceDiagram
 
 ## 5. 测试与 CI 验证体系
 
-- **Python 单元测试**（`app/src/test/python/`，共 23 项，`python -m unittest discover -s app/src/test/python -v`）：覆盖 SSRF 拦截、凭据脱敏、MIME/音频 `.webm` 分类、原子 `.part` 回滚、回退目录清空、`format_id` 隔离、`bili2233.cn` 识别、`douyin_note` `raw_decode` 与 Live Photo。
-- **Kotlin 单元测试**（`app/src/test/java/`，共 23 项，`./gradlew testDebugUnitTest`）：覆盖 `UrlSanitizer`（粘连中文/保留编码/私有 IP/别名）、`ProxySettings`（IPv6/端口范围）、`ErrorSanitizer`、`MediaStoreExporter` 文件名与路径约束。
+- **Python 单元测试**（`app/src/test/python/`，共 28 项，`python -m unittest discover -s app/src/test/python -v`）：覆盖 SSRF 拦截、凭据脱敏、MIME/音频 `.webm` 分类、原子 `.part` 与 HTML 误返回拦截、回退目录清空、`format_id` 隔离、`bili2233.cn`/YouTube 识别、YouTube 4K/H.264 格式选择与客户端回退、抖音无水印视频/多镜像回退/BGM、`douyin_note` `raw_decode` 与 Live Photo。
+- **Kotlin 单元测试**（`app/src/test/java/`，共 25 项，`./gradlew testDebugUnitTest`）：覆盖 `UrlSanitizer`（粘连中文/保留编码/私有 IP/别名/YouTube 清洗）、`ProxySettings`（IPv6/端口范围/YouTube 海外分流）、`ErrorSanitizer`、`MediaSaverApp` 海外图片域名、`ParsedMedia` 时长格式化与 `MediaStoreExporter` 文件名与路径约束。
 - **GitHub Actions CI**（`.github/workflows/ci.yml`）：最小权限 `contents: read`，串联执行 Python `py_compile` + `unittest` + Gradle `testDebugUnitTest lintDebug assembleDebug`。

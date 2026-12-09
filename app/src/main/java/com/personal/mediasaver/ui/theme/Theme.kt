@@ -149,6 +149,11 @@ fun platformAccent(platform: Platform, darkTheme: Boolean): PlatformAccent {
         } else {
             PlatformAccent(Color(0xFFFB7299), Color(0xFFFCE7F3), Color(0xFF9D174D))
         }
+        Platform.YOUTUBE -> if (darkTheme) {
+            PlatformAccent(Color(0xFFEF4444), Color(0xFF451414), Color(0xFFFECACA))
+        } else {
+            PlatformAccent(Color(0xFFDC2626), Color(0xFFFEE2E2), Color(0xFF991B1B))
+        }
         Platform.X -> if (darkTheme) {
             PlatformAccent(Color(0xFFE2E8F0), Color(0xFF263042), Color(0xFFE2E8F0))
         } else {

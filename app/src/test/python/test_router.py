@@ -127,6 +127,91 @@ class TestRouterAndAdapters(unittest.TestCase):
         self.assertEqual(router._detect_platform("https://v.douyin.com/xyz/"), "DOUYIN")
         self.assertEqual(router._detect_platform("https://www.fxtwitter.com/u/status/1"), "X")
         self.assertEqual(router._detect_platform("https://www.ddinstagram.com/p/abc/"), "INSTAGRAM")
+        self.assertEqual(router._detect_platform("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "YOUTUBE")
+        self.assertEqual(router._detect_platform("https://youtu.be/dQw4w9WgXcQ?si=abc"), "YOUTUBE")
+        self.assertEqual(router._detect_platform("https://music.youtube.com/watch?v=dQw4w9WgXcQ"), "YOUTUBE")
+        self.assertEqual(router._detect_platform("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"), "YOUTUBE")
+
+    def test_engine_chain_for_youtube_and_douyin_video(self):
+        self.assertEqual(
+            router._get_engine_chain("YOUTUBE", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            ["ytdlp"],
+        )
+        self.assertEqual(
+            router._get_engine_chain("DOUYIN", "https://www.douyin.com/video/7401234567890123456"),
+            ["douyin_note", "ytdlp"],
+        )
+        self.assertEqual(
+            router._get_engine_chain("DOUYIN", "https://www.douyin.com/video/7401234567890123456", format_id="dy:bgm_audio"),
+            ["douyin_note", "ytdlp"],
+        )
+        self.assertEqual(router._sanitize_format_id_for_engine("douyin_note", "dy:vid_0"), "dy:vid_0")
+        self.assertEqual(router._sanitize_format_id_for_engine("douyin_note", "dy:bgm_audio"), "dy:bgm_audio")
+        self.assertEqual(router._sanitize_format_id_for_engine("douyin_note", "bestaudio/best"), "bestaudio/best")
+        self.assertEqual(router._sanitize_format_id_for_engine("douyin_note", "137+140"), "")
+        self.assertEqual(router._sanitize_format_id_for_engine("ytdlp", "dy:vid_0"), "")
+
+    def test_ytdlp_adapter_youtube_quality_extraction_and_client_fallback(self):
+        attempts = []
+
+        class _RetryYouTubeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+                attempts.append(opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def extract_info(self, url, download=False):
+                if len(attempts) == 1:
+                    raise RuntimeError("Sign in to confirm you're not a bot")
+                return {
+                    "title": "4K Nature Demo",
+                    "uploader": "DemoChannel",
+                    "duration": 245,
+                    "thumbnail": "https://i.ytimg.com/vi/abc123/maxresdefault.jpg",
+                    "webpage_url": url,
+                    "formats": [
+                        {"format_id": "313", "vcodec": "vp9", "acodec": "none", "height": 2160, "fps": 60, "tbr": 18000, "ext": "webm"},
+                        {"format_id": "299", "vcodec": "avc1.64002a", "acodec": "none", "height": 1080, "fps": 60, "tbr": 4500, "ext": "mp4"},
+                        {"format_id": "248", "vcodec": "vp9", "acodec": "none", "height": 1080, "fps": 30, "tbr": 5000, "ext": "webm"},
+                        {"format_id": "22", "vcodec": "avc1", "acodec": "mp4a", "height": 720, "fps": 30, "tbr": 1500, "ext": "mp4"},
+                        {"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "tbr": 128, "ext": "m4a"},
+                        {"format_id": "251", "vcodec": "none", "acodec": "opus", "tbr": 160, "ext": "webm"},
+                    ],
+                }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_ffmpeg = os.path.join(tmpdir, "libffmpeg.so")
+            with open(fake_ffmpeg, "wb") as fp:
+                fp.write(b"fake")
+
+            with mock.patch.object(ytdlp_adapter.yt_dlp, "YoutubeDL", _RetryYouTubeYDL):
+                parsed = ytdlp_adapter.parse_media(
+                    url="https://www.youtube.com/watch?v=abc123",
+                    platform="YOUTUBE",
+                    ffmpeg_path=fake_ffmpeg,
+                )
+
+        self.assertEqual(parsed["status"], "ok")
+        self.assertEqual(parsed["platform"], "YOUTUBE")
+        self.assertEqual(parsed["duration"], 245)
+        self.assertEqual(len(attempts), 2)
+        # First attempt should not override User-Agent with MOBILE_UA for YouTube
+        self.assertNotIn("http_headers", attempts[0])
+        self.assertIn("format_sort", attempts[0])
+        # Second retry attempt should include YouTube fallback player_client args
+        self.assertIn("youtube", attempts[1].get("extractor_args", {}))
+        qualities = [item["quality"] for item in parsed["items"]]
+        self.assertTrue(any("4K" in q for q in qualities))
+        self.assertTrue(any("1080p60" in q for q in qualities))
+        self.assertTrue(any("仅提取音频 (M4A)" == q for q in qualities))
+        # 1080p should prefer H.264 format_id 299 + m4a audio over vp9 248
+        item_1080 = next(i for i in parsed["items"] if "1080p60" in i["quality"])
+        self.assertTrue(item_1080["format_id"].startswith("299+bestaudio[ext=m4a]"))
 
     def test_resolve_short_url_blocks_ssrf_redirect(self):
         fake_session = _FakeRedirectSession([
@@ -291,6 +376,8 @@ class TestRouterAndAdapters(unittest.TestCase):
                 self.assertTrue(router._verify_ffmpeg(fake_bin))
                 self.assertTrue(router._verify_ffmpeg(fake_bin))
                 self.assertEqual(run_mock.call_count, 1)
+                passed_env = run_mock.call_args.kwargs.get("env") or {}
+                self.assertIn(os.path.abspath(tmpdir), passed_env.get("LD_LIBRARY_PATH", ""))
 
             router._FFMPEG_VERIFY_CACHE.clear()
             with mock.patch("subprocess.run", side_effect=OSError("Exec format error")):

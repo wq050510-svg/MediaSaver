@@ -348,6 +348,7 @@ def download_gallery(
                     headers=req_headers,
                     ext_resolver=ext_resolver,
                     output_dir=output_dir,
+                    reject_html=True,
                 )
 
                 downloaded_count += 1

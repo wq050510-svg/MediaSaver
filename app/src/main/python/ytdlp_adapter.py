@@ -186,6 +186,7 @@ def _download_direct_items(
                 progress_cb=_on_chunk,
                 ext_resolver=ext_resolver,
                 output_dir=output_dir,
+                reject_html=True,
             )
             common.emit_progress(progress_callback, 10 + int(((idx + 1) / total) * 85))
 
@@ -228,13 +229,13 @@ def _try_instagram_raw_download(
     }
 
 
-def _build_common_opts(platform, cookie_file="", proxy="", ffmpeg_path=""):
-    headers = {"User-Agent": common.MOBILE_UA}
-    if platform == "BILIBILI":
-        headers["Referer"] = "https://www.bilibili.com/"
-    elif platform == "DOUYIN":
-        headers["Referer"] = "https://www.douyin.com/"
-
+def _build_common_opts(
+    platform,
+    cookie_file="",
+    proxy="",
+    ffmpeg_path="",
+    youtube_fallback_clients=False,
+):
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -242,11 +243,28 @@ def _build_common_opts(platform, cookie_file="", proxy="", ffmpeg_path=""):
         "socket_timeout": 25,
         "retries": 3,
         "fragment_retries": 3,
-        "http_headers": headers,
         "noplaylist": True,
         "playlistend": MAX_PLAYLIST_ITEMS,
         "geo_bypass": True,
     }
+
+    if platform == "YOUTUBE":
+        # Let yt-dlp choose per-client InnerTube headers; sort for Android MP4/H.264/AAC compatibility at best res
+        opts["format_sort"] = ["res", "fps", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"]
+        if youtube_fallback_clients:
+            opts["extractor_args"] = {
+                "youtube": {
+                    "player_client": ["android_vr", "android", "ios", "mweb"],
+                }
+            }
+    else:
+        headers = {"User-Agent": common.MOBILE_UA}
+        if platform == "BILIBILI":
+            headers["Referer"] = "https://www.bilibili.com/"
+        elif platform == "DOUYIN":
+            headers["Referer"] = "https://www.douyin.com/"
+        opts["http_headers"] = headers
+
     if cookie_file and os.path.isfile(cookie_file):
         opts["cookiefile"] = cookie_file
     if proxy:
@@ -256,6 +274,32 @@ def _build_common_opts(platform, cookie_file="", proxy="", ffmpeg_path=""):
     if has_ffmpeg:
         opts["ffmpeg_location"] = ffmpeg_path
     return opts, has_ffmpeg
+
+
+def _format_height_label(height, fps=0):
+    fps_val = int(round(fps or 0))
+    fps_tag = f"{fps_val}" if fps_val >= 50 else ""
+    if height >= 2160:
+        return f"2160p{fps_tag} (4K)"
+    if height >= 1440:
+        return f"1440p{fps_tag} (2K)"
+    return f"{height}p{fps_tag}"
+
+
+def _format_size_hint(fmt):
+    raw = fmt.get("filesize") or fmt.get("filesize_approx") or 0
+    try:
+        size_val = int(raw)
+    except (TypeError, ValueError):
+        return ""
+    if size_val <= 0:
+        return ""
+    mb = size_val / (1024 * 1024)
+    if mb >= 100:
+        return f"~{mb:.0f}MB"
+    if mb >= 1:
+        return f"~{mb:.1f}MB"
+    return ""
 
 
 def _extract_quality_items(info, has_ffmpeg, platform):
@@ -276,23 +320,34 @@ def _extract_quality_items(info, has_ffmpeg, platform):
             continue
         if height > 0:
             prev = video_heights.get(height)
+            is_h264 = 1 if vcodec.lower().startswith(("avc", "h264")) else 0
+            fps = fmt.get("fps") or 0
             tbr = fmt.get("tbr") or 0
-            if prev is None or tbr > (prev.get("tbr") or 0):
-                video_heights[height] = fmt
+            score = (is_h264, fps, tbr) if platform == "YOUTUBE" else (fps, tbr)
+            if prev is None:
+                video_heights[height] = (score, fmt)
+            elif score > prev[0]:
+                video_heights[height] = (score, fmt)
 
+    needs_mux_label = platform in ("BILIBILI", "YOUTUBE")
     if has_ffmpeg:
-        best_label = "最佳画质 (自动混流 MP4)" if platform == "BILIBILI" else "最佳画质 (推荐)"
+        best_label = "最佳画质 (自动混流 MP4)" if needs_mux_label else "最佳画质 (推荐)"
+        best_format_expr = (
+            "bestvideo+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+            if platform == "YOUTUBE"
+            else "bestvideo+bestaudio/best"
+        )
         items.append({
             "url": info.get("webpage_url") or info.get("url") or "",
             "type": "VIDEO",
             "thumbnail": thumbnail,
             "quality": best_label,
-            "format_id": "bestvideo+bestaudio/best",
+            "format_id": best_format_expr,
             "ext": "mp4",
         })
         seen_labels.add(best_label)
     else:
-        best_label = "标准单流 (未检测到 FFmpeg)" if platform == "BILIBILI" else "最佳单流画质"
+        best_label = "标准单流 (未检测到 FFmpeg)" if needs_mux_label else "最佳单流画质"
         items.append({
             "url": info.get("webpage_url") or info.get("url") or "",
             "type": "VIDEO",
@@ -303,16 +358,21 @@ def _extract_quality_items(info, has_ffmpeg, platform):
         })
         seen_labels.add(best_label)
 
-    for height in sorted(video_heights.keys(), reverse=True)[:4]:
-        fmt = video_heights[height]
-        label = f"{height}p"
+    for height in sorted(video_heights.keys(), reverse=True)[:6]:
+        _score, fmt = video_heights[height]
+        base_label = _format_height_label(height, fmt.get("fps"))
+        size_hint = _format_size_hint(fmt)
+        label = f"{base_label} ({size_hint})" if size_hint else base_label
         if label in seen_labels:
             continue
         seen_labels.add(label)
         acodec = fmt.get("acodec") or "none"
         fmt_expr = fmt.get("format_id")
         if has_ffmpeg and acodec == "none":
-            fmt_expr = f"{fmt_expr}+bestaudio/best"
+            if platform == "YOUTUBE":
+                fmt_expr = f"{fmt_expr}+bestaudio[ext=m4a]/{fmt_expr}+bestaudio/best"
+            else:
+                fmt_expr = f"{fmt_expr}+bestaudio/best"
         items.append({
             "url": fmt.get("url") or info.get("webpage_url") or "",
             "type": "VIDEO",
@@ -327,16 +387,55 @@ def _extract_quality_items(info, has_ffmpeg, platform):
         if (f.get("acodec") or "none") != "none" and (f.get("vcodec") or "none") == "none"
     ]
     if audio_formats:
+        preferred_audio = next(
+            (f for f in reversed(audio_formats) if (f.get("ext") or "").lower() == "m4a"),
+            audio_formats[-1],
+        )
+        audio_ext = common.sanitize_ext(preferred_audio.get("ext"), default="m4a")
         items.append({
             "url": info.get("webpage_url") or "",
             "type": "AUDIO",
             "thumbnail": thumbnail,
-            "quality": "仅提取音频",
+            "quality": f"仅提取音频 ({audio_ext.upper()})",
             "format_id": "bestaudio/best",
-            "ext": common.sanitize_ext(audio_formats[-1].get("ext"), default="m4a"),
+            "ext": audio_ext,
         })
 
     return items
+
+
+def _extract_info_with_youtube_retry(url, platform, opts, cookie_file="", proxy="", ffmpeg_path="", download=False, cancel_token=None):
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.extract_info(url, download=download)
+    except Exception:
+        if platform != "YOUTUBE" or common.is_cancelled(cancel_token):
+            raise
+        if opts.get("extractor_args", {}).get("youtube"):
+            raise
+        retry_opts, _ = _build_common_opts(
+            platform=platform,
+            cookie_file=cookie_file,
+            proxy=proxy,
+            ffmpeg_path=ffmpeg_path,
+            youtube_fallback_clients=True,
+        )
+        for key in (
+            "skip_download",
+            "format",
+            "merge_output_format",
+            "outtmpl",
+            "progress_hooks",
+            "postprocessor_hooks",
+            "restrictfilenames",
+            "windowsfilenames",
+            "noplaylist",
+            "playlist_items",
+        ):
+            if key in opts:
+                retry_opts[key] = opts[key]
+        with yt_dlp.YoutubeDL(retry_opts) as ydl:
+            return ydl.extract_info(url, download=download)
 
 
 def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path="", cancel_token=None):
@@ -350,54 +449,69 @@ def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path="
 
     try:
         common.check_cancelled(cancel_token)
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            common.check_cancelled(cancel_token)
-            if not info:
-                return common.make_error_dict(platform, "yt-dlp 未返回有效媒体信息。")
+        info = _extract_info_with_youtube_retry(
+            url=url,
+            platform=platform,
+            opts=opts,
+            cookie_file=cookie_file,
+            proxy=proxy,
+            ffmpeg_path=ffmpeg_path,
+            download=False,
+            cancel_token=cancel_token,
+        )
+        common.check_cancelled(cancel_token)
+        if not info:
+            return common.make_error_dict(platform, "yt-dlp 未返回有效媒体信息。")
 
-            # Flatten playlist / multi-entry post (e.g., Twitter multi-video tweet)
-            if info.get("_type") == "playlist" and info.get("entries"):
-                entries = [e for e in info["entries"] if e][:MAX_PLAYLIST_ITEMS]
-                if len(entries) == 1:
-                    info = entries[0]
-                elif len(entries) > 1:
-                    items = []
-                    for idx, entry in enumerate(entries):
-                        items.append({
-                            "url": entry.get("url") or entry.get("webpage_url") or "",
-                            "type": "VIDEO",
-                            "thumbnail": entry.get("thumbnail") or info.get("thumbnail") or "",
-                            "quality": f"视频 #{idx + 1}",
-                            "format_id": "best",
-                            "ext": common.sanitize_ext(entry.get("ext"), default="mp4"),
-                        })
-                    return {
-                        "status": "ok",
-                        "platform": platform,
-                        "title": info.get("title") or info.get("description") or "媒体合集",
-                        "author": info.get("uploader") or info.get("channel") or "",
-                        "media_type": "MIXED",
-                        "thumbnail": info.get("thumbnail") or (items[0]["thumbnail"] if items else ""),
-                        "items": items,
-                        "error_message": "",
-                    }
+        # Flatten playlist / multi-entry post (e.g., Twitter multi-video tweet)
+        if info.get("_type") == "playlist" and info.get("entries"):
+            entries = [e for e in info["entries"] if e][:MAX_PLAYLIST_ITEMS]
+            if len(entries) == 1:
+                info = entries[0]
+            elif len(entries) > 1:
+                items = []
+                for idx, entry in enumerate(entries):
+                    items.append({
+                        "url": entry.get("url") or entry.get("webpage_url") or "",
+                        "type": "VIDEO",
+                        "thumbnail": entry.get("thumbnail") or info.get("thumbnail") or "",
+                        "quality": f"视频 #{idx + 1}",
+                        "format_id": "best",
+                        "ext": common.sanitize_ext(entry.get("ext"), default="mp4"),
+                    })
+                return {
+                    "status": "ok",
+                    "platform": platform,
+                    "title": info.get("title") or info.get("description") or "媒体合集",
+                    "author": info.get("uploader") or info.get("channel") or "",
+                    "media_type": "MIXED",
+                    "duration": 0,
+                    "thumbnail": info.get("thumbnail") or (items[0]["thumbnail"] if items else ""),
+                    "items": items,
+                    "error_message": "",
+                }
 
-            title = (info.get("title") or info.get("description") or "未命名视频").strip()
-            author = (info.get("uploader") or info.get("creator") or info.get("channel") or "").strip()
-            thumbnail = info.get("thumbnail") or ""
-            items = _extract_quality_items(info, has_ffmpeg=has_ffmpeg, platform=platform)
+        title = (info.get("title") or info.get("description") or "未命名视频").strip()
+        author = (info.get("uploader") or info.get("creator") or info.get("channel") or "").strip()
+        thumbnail = info.get("thumbnail") or _pick_best_thumbnail(info.get("thumbnails") or [])
+        raw_duration = info.get("duration") or 0
+        try:
+            duration = max(0, int(round(float(raw_duration))))
+        except (TypeError, ValueError):
+            duration = 0
+        items = _extract_quality_items(info, has_ffmpeg=has_ffmpeg, platform=platform)
 
-            return {
-                "status": "ok",
-                "platform": platform,
-                "title": title,
-                "author": author,
-                "media_type": "VIDEO",
-                "thumbnail": thumbnail,
-                "items": items,
-                "error_message": "",
-            }
+        return {
+            "status": "ok",
+            "platform": platform,
+            "title": title,
+            "author": author,
+            "media_type": "VIDEO",
+            "duration": duration,
+            "thumbnail": thumbnail,
+            "items": items,
+            "error_message": "",
+        }
     except common.TaskCancelledError:
         raise
     except Exception as exc:
@@ -441,9 +555,14 @@ def download_media(
     clean_format_id = _sanitize_ytdlp_format_id(format_id)
 
     if clean_format_id == "bestaudio/best":
-        selected_format = "bestaudio/best"
+        selected_format = "bestaudio[ext=m4a]/bestaudio/best"
     elif has_ffmpeg:
-        selected_format = clean_format_id or "bestvideo+bestaudio/best"
+        if clean_format_id:
+            selected_format = clean_format_id
+        elif platform == "YOUTUBE":
+            selected_format = "bestvideo+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        else:
+            selected_format = "bestvideo+bestaudio/best"
         opts["merge_output_format"] = "mp4"
     else:
         # Strictly degrade to single-stream format when libffmpeg.so is absent
@@ -473,10 +592,20 @@ def download_media(
         elif st == "finished":
             common.emit_progress(progress_callback, 92)
 
+    def _postprocessor_hook(status_dict):
+        if common.is_cancelled(cancel_token):
+            raise download_cancelled_cls("下载任务已取消")
+        st = status_dict.get("status")
+        if st == "started":
+            common.emit_progress(progress_callback, 94)
+        elif st == "finished":
+            common.emit_progress(progress_callback, 97)
+
     opts.update({
         "format": selected_format,
         "outtmpl": os.path.join(output_dir, "%(id)s_%(autonumber)s.%(ext)s"),
         "progress_hooks": [_progress_hook],
+        "postprocessor_hooks": [_postprocessor_hook],
         "restrictfilenames": True,
         "windowsfilenames": True,
     })
@@ -484,24 +613,32 @@ def download_media(
     try:
         common.check_cancelled(cancel_token)
         # Always let yt-dlp (+ FFmpeg DASH muxing) run first — do NOT preempt Instagram /p/ video posts!
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            common.check_cancelled(cancel_token)
-            title = ""
-            author = ""
-            if isinstance(info, dict):
-                title = (info.get("title") or info.get("description") or "").strip()
-                author = (info.get("uploader") or info.get("creator") or info.get("channel") or "").strip()
-            media_type = "AUDIO" if clean_format_id == "bestaudio/best" else "VIDEO"
-            return {
-                "status": "ok",
-                "platform": platform,
-                "title": title,
-                "author": author,
-                "media_type": media_type,
-                "items": [],
-                "error_message": "",
-            }
+        info = _extract_info_with_youtube_retry(
+            url=url,
+            platform=platform,
+            opts=opts,
+            cookie_file=cookie_file,
+            proxy=proxy,
+            ffmpeg_path=ffmpeg_path,
+            download=True,
+            cancel_token=cancel_token,
+        )
+        common.check_cancelled(cancel_token)
+        title = ""
+        author = ""
+        if isinstance(info, dict):
+            title = (info.get("title") or info.get("description") or "").strip()
+            author = (info.get("uploader") or info.get("creator") or info.get("channel") or "").strip()
+        media_type = "AUDIO" if clean_format_id == "bestaudio/best" else "VIDEO"
+        return {
+            "status": "ok",
+            "platform": platform,
+            "title": title,
+            "author": author,
+            "media_type": media_type,
+            "items": [],
+            "error_message": "",
+        }
     except (common.TaskCancelledError, download_cancelled_cls) as exc:
         raise common.TaskCancelledError(str(exc) or "下载任务已取消") from exc
     except Exception as exc:

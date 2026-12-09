@@ -18,6 +18,12 @@ enum class Platform(
         shortName = "B站",
         defaultOverseasProxy = false,
     ),
+    YOUTUBE(
+        key = "youtube",
+        displayName = "YouTube",
+        shortName = "YouTube",
+        defaultOverseasProxy = true,
+    ),
     X(
         key = "x",
         displayName = "X (Twitter)",
@@ -38,7 +44,7 @@ enum class Platform(
     );
 
     companion object {
-        val supportedPlatforms: List<Platform> = listOf(DOUYIN, BILIBILI, X, INSTAGRAM)
+        val supportedPlatforms: List<Platform> = listOf(DOUYIN, BILIBILI, YOUTUBE, X, INSTAGRAM)
 
         fun fromKey(value: String?): Platform {
             if (value.isNullOrBlank()) return UNKNOWN

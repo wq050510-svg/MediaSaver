@@ -123,6 +123,31 @@ class UrlSanitizerTest {
     }
 
     @Test
+    fun `extracts YouTube watch shorts youtu_be music and m_youtube links while stripping si tracking`() {
+        val watch = UrlSanitizer.extractAndSanitize(
+            "Check out this video https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=AbCdEf123&feature=share&ab_channel=Rick!"
+        )
+        assertNotNull(watch)
+        assertEquals(Platform.YOUTUBE, watch!!.platform)
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", watch.cleanUrl)
+
+        val shortLink = UrlSanitizer.extractAndSanitize("分享给你 https://youtu.be/dQw4w9WgXcQ?si=xyz987")
+        assertNotNull(shortLink)
+        assertEquals(Platform.YOUTUBE, shortLink!!.platform)
+        assertEquals("https://youtu.be/dQw4w9WgXcQ", shortLink.cleanUrl)
+
+        val shorts = UrlSanitizer.extractAndSanitize("https://m.youtube.com/shorts/AbCdEf12345?si=track&feature=share")
+        assertNotNull(shorts)
+        assertEquals(Platform.YOUTUBE, shorts!!.platform)
+        assertEquals("https://www.youtube.com/shorts/AbCdEf12345", shorts.cleanUrl)
+
+        val music = UrlSanitizer.extractAndSanitize("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVM123&si=abc")
+        assertNotNull(music)
+        assertEquals(Platform.YOUTUBE, music!!.platform)
+        assertEquals("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVM123", music.cleanUrl)
+    }
+
+    @Test
     fun `preserves percent-encoded query chars and non-tracking params on UNKNOWN URLs`() {
         val dirty = "Visit https://example.com/watch?v=abc&t=45&s=hd&mid=7&next=a%26b%3Dc&utm_source=test"
         val result = UrlSanitizer.extractAndSanitize(dirty)
@@ -190,6 +215,7 @@ class UrlSanitizerTest {
         )
         assertNull(splitEnabled.resolveProxyFor(Platform.DOUYIN))
         assertNull(splitEnabled.resolveProxyFor(Platform.BILIBILI))
+        assertEquals("http://127.0.0.1:7890", splitEnabled.resolveProxyFor(Platform.YOUTUBE))
         assertEquals("http://127.0.0.1:7890", splitEnabled.resolveProxyFor(Platform.X))
         assertEquals("http://127.0.0.1:7890", splitEnabled.resolveProxyFor(Platform.INSTAGRAM))
 

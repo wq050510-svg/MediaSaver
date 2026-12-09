@@ -113,12 +113,24 @@ object UrlSanitizer {
             "igshid",
             "si",
         ),
+        Platform.YOUTUBE to setOf(
+            "si",
+            "feature",
+            "pp",
+            "ab_channel",
+            "app",
+            "embeds_referring_euri",
+            "source_ve_path",
+            "cbrd",
+            "ucbcb",
+        ),
         Platform.UNKNOWN to emptySet(),
     )
 
     private val PLATFORM_PRESERVED_PARAMS: Map<Platform, Set<String>> = mapOf(
         Platform.BILIBILI to setOf("p", "bvid", "aid", "cid"),
         Platform.DOUYIN to setOf("modal_id", "item_ids"),
+        Platform.YOUTUBE to setOf("v", "list"),
         Platform.INSTAGRAM to setOf("img_index"),
         Platform.X to emptySet(),
     )
@@ -179,6 +191,13 @@ object UrlSanitizer {
                 host.endsWith(".b23.tv") ||
                 host == "bili2233.cn" ||
                 host.endsWith(".bili2233.cn") -> Platform.BILIBILI
+
+            host == "youtube.com" ||
+                host.endsWith(".youtube.com") ||
+                host == "youtu.be" ||
+                host.endsWith(".youtu.be") ||
+                host == "youtube-nocookie.com" ||
+                host.endsWith(".youtube-nocookie.com") -> Platform.YOUTUBE
 
             host == "x.com" ||
                 host.endsWith(".x.com") ||
@@ -392,6 +411,8 @@ object UrlSanitizer {
 
             "ddinstagram.com",
             "www.ddinstagram.com" -> "www.instagram.com"
+
+            "m.youtube.com" -> "www.youtube.com"
 
             else -> return url
         }

@@ -342,6 +342,7 @@ def download_stream_to_file(
     headers=None,
     ext_resolver=None,
     output_dir=None,
+    reject_html=False,
 ):
     check_cancelled(cancel_token)
     if not is_safe_remote_url(url):
@@ -362,6 +363,9 @@ def download_stream_to_file(
             expected_len = int(raw_len) if raw_len.isdigit() else 0
             content_encoding = (resp.headers.get("Content-Encoding") or "").strip().lower()
             content_type = resp.headers.get("Content-Type") or ""
+            ct_mime = content_type.split(";")[0].strip().lower()
+            if reject_html and ct_mime in ("text/html", "application/xhtml+xml"):
+                raise IOError(f"服务器返回了网页而非媒体文件 (Content-Type: {ct_mime})")
 
             written = 0
             first_bytes = b""
@@ -370,9 +374,13 @@ def download_stream_to_file(
                     check_cancelled(cancel_token)
                     if not chunk:
                         continue
-                    if len(first_bytes) < 32:
-                        needed = 32 - len(first_bytes)
+                    if len(first_bytes) < 64:
+                        needed = 64 - len(first_bytes)
                         first_bytes += chunk[:needed]
+                        if reject_html and written == 0:
+                            prefix = first_bytes.lstrip().lower()
+                            if prefix.startswith((b"<!doctype html", b"<html", b"<head", b"<script")):
+                                raise IOError("下载内容为 HTML 网页而非有效媒体流")
                     fp.write(chunk)
                     written += len(chunk)
                     if progress_cb is not None:

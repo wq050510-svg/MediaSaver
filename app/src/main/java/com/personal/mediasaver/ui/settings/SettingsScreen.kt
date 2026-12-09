@@ -281,9 +281,9 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("仅对 X / Instagram 启用代理", style = MaterialTheme.typography.bodyLarge)
+                        Text("仅对海外平台启用代理", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "开启后抖音与 B 站保持直连，仅海外平台走代理",
+                            "开启后抖音与 B 站保持直连，仅 YouTube / X / Instagram 走代理",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -382,7 +382,7 @@ fun SettingsScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
                                         text = if (health.ffmpegAvailable) {
-                                            "FFmpeg 已就绪 · B 站 DASH 混流可用"
+                                            "FFmpeg 已就绪 · B 站 / YouTube 高清混流可用"
                                         } else {
                                             "未检测到 FFmpeg"
                                         },
@@ -393,7 +393,7 @@ fun SettingsScreen(
                                         text = if (health.ffmpegAvailable) {
                                             health.ffmpegPath
                                         } else {
-                                            "B 站下载将自动降级为单流格式。放入 arm64-v8a 版 libffmpeg.so 后重新打包即可启用 1080P+ 混流。"
+                                            "B 站与 YouTube 下载将自动降级为单流格式。放入 arm64-v8a 版 libffmpeg.so 后重新打包即可启用 1080P/4K 混流。"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = bannerContent.copy(alpha = 0.85f),

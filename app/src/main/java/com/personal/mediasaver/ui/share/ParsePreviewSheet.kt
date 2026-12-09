@@ -139,7 +139,8 @@ fun ParsePreviewBottomSheet(
         isLoading = false
     }
 
-    val accent = platformAccent(sanitizedLink.platform, isDarkTheme)
+    val displayPlatform = parsedMedia?.platformEnum?.takeIf { it != Platform.UNKNOWN } ?: sanitizedLink.platform
+    val accent = platformAccent(displayPlatform, isDarkTheme)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -165,7 +166,7 @@ fun ParsePreviewBottomSheet(
                     shape = RoundedCornerShape(8.dp),
                 ) {
                     Text(
-                        text = sanitizedLink.platform.displayName,
+                        text = displayPlatform.displayName,
                         style = MaterialTheme.typography.labelMedium,
                         color = accent.onContainer,
                         fontWeight = FontWeight.SemiBold,
@@ -292,10 +293,18 @@ fun ParsePreviewBottomSheet(
                                     ) {
                                         Text(
                                             text = when (media.mediaTypeEnum) {
-                                                MediaType.VIDEO -> "视频作品"
+                                                MediaType.VIDEO -> if (media.formattedDuration.isNotEmpty()) {
+                                                    "视频作品 · ${media.formattedDuration}"
+                                                } else {
+                                                    "视频作品"
+                                                }
                                                 MediaType.GALLERY -> "高清图集 · 共 ${media.items.size} 张"
                                                 MediaType.MIXED -> "图文混排 · 共 ${media.items.size} 项"
-                                                MediaType.AUDIO -> "音频作品"
+                                                MediaType.AUDIO -> if (media.formattedDuration.isNotEmpty()) {
+                                                    "音频作品 · ${media.formattedDuration}"
+                                                } else {
+                                                    "音频作品"
+                                                }
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -312,9 +321,9 @@ fun ParsePreviewBottomSheet(
                                 text = "选择清晰度 / 音频",
                                 style = MaterialTheme.typography.titleSmall,
                             )
-                            if (media.platformEnum == Platform.BILIBILI && !hasFfmpeg) {
+                            if ((media.platformEnum == Platform.BILIBILI || media.platformEnum == Platform.YOUTUBE) && !hasFfmpeg) {
                                 Text(
-                                    text = "提示：未检测到 FFmpeg，B 站已自动降级为单流格式。",
+                                    text = "提示：未检测到 FFmpeg，${media.platformEnum.displayName} 已自动降级为单流格式。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                 )
@@ -519,7 +528,7 @@ private fun UnknownDomainConfirmSection(
         }
 
         Text(
-            text = "该链接不属于内置支持的平台（抖音 / B站 / X / Instagram）。为防止意外发起外部请求，请确认是否继续尝试解析：",
+            text = "该链接不属于内置支持的平台（抖音 / B站 / YouTube / X / Instagram）。为防止意外发起外部请求，请确认是否继续尝试解析：",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

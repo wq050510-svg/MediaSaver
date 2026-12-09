@@ -22,8 +22,9 @@ Chaquopy 内置 Python 3.12 双引擎 · Android 10+ W^X 合规 FFmpeg 混流 ·
 
 | 平台 | 视频 | 音频 | 单图 / 多图轮播 | 解析特性说明 |
 | :--- | :---: | :---: | :---: | :--- |
-| **抖音（Douyin）** | ✅ | ✅ | ✅（图文 `/note/` / 实况） | 支持脏分享文案清洗、防 SSRF 短链 302 追踪、图文高清原图、Live Photo 与背景音提取 |
+| **抖音（Douyin）** | ✅（无水印） | ✅ | ✅（图文 `/note/` / 实况） | 支持脏分享文案清洗、防 SSRF 短链追踪、免 Cookie 无水印多清晰度视频提取（含多镜像回退）、图文高清原图、Live Photo 与背景音提取 |
 | **哔哩哔哩（Bilibili）** | ✅ | ✅ | ✅（动态 `/opus/`） | 支持完整链接、短链（`b23.tv` / `bili2233.cn`）与裸 `BV` 号识别；内置 `libffmpeg.so` 时自动混流 DASH 高清音视频为 MP4，支持动态图文解析 |
+| **YouTube** | ✅（最高 4K） | ✅（M4A） | — | 支持 `youtube.com`、`youtu.be`、`m.youtube.com`、`music.youtube.com` 及 Shorts；智能优先 H.264/AAC 混流兼容安卓相册，支持多分辨率选择、仅提音频与客户端回退；可走独立海外分流代理 |
 | **X（Twitter）** | ✅ | — | ✅ | 支持视频、多图推文解析；可走独立海外分流代理 |
 | **Instagram** | ✅ | — | ✅（Carousel / 混合帖） | 支持 Reels、单图与多图轮播解析；可走独立海外分流代理 |
 
@@ -36,7 +37,7 @@ Chaquopy 内置 Python 3.12 双引擎 · Android 10+ W^X 合规 FFmpeg 混流 ·
 - **Android 10+ W^X 合规 FFmpeg 混流**：通过 `jniLibs` + `useLegacyPackaging = true` 从只读可执行的 `nativeLibraryDir/libffmpeg.so` 加载静态 FFmpeg（启动期校验可执行与 `-version` 探针，绝不在 `filesDir` / `cacheDir` 执行二进制），异常或未放置时自动降级单流不崩溃。
 - **透明系统分享弹窗与分流图片加载**：注册 `ACTION_SEND (text/plain)`，在当前 App 上方以 Material 3 `ModalBottomSheet` 浮层弹出解析预览，内置 Coil 分流代理 `ImageLoader` 确保海外封面正常预览，未识别来源支持二次确认防误抓取。
 - **后台下载、取消传播与系统相册落盘**：基于 `WorkManager`（Expedited + `dataSync` 前台服务）通过 `Channel` 串行上报进度并向 Python 引擎实时传播取消令牌；完成后通过 `MediaStore`（API 29+）或 `FileProvider`（API 24–28）安全写入 `Movies/Pictures/Music/MediaSaver` 并自动清理缓存与启动孤儿文件。
-- **分流代理与昼夜主题**：支持 `http://` 与 `socks5://` 代理，内置 **「仅对 X / Instagram 启用代理」** 分流开关；支持跟随系统 / 浅色 / 夜晚模式一键切换。
+- **分流代理与昼夜主题**：支持 `http://` 与 `socks5://` 代理，内置 **「仅对海外平台启用代理 (YouTube / X / Instagram)」** 分流开关；支持跟随系统 / 浅色 / 夜晚模式一键切换。
 
 ---
 
@@ -62,12 +63,12 @@ MediaSaver/
 │   ├── python/
 │   │   ├── common.py          # 共享工具：SSRF 校验、凭据脱敏、Retry Session、原子 .part、MIME 分类
 │   │   ├── router.py          # 统一 Kotlin 入口：health_check() / parse() / download() + 回退清理
-│   │   ├── ytdlp_adapter.py   # yt-dlp 封装（解析、取消钩子、playlist_items、FFmpeg DASH 混流）
+│   │   ├── ytdlp_adapter.py   # yt-dlp 封装（解析、取消钩子、YouTube 4K/H.264 排序与客户端回退、FFmpeg DASH 混流）
 │   │   ├── gallery_adapter.py # gallery-dl 封装（_GDL_LOCK 互斥、image-range 上限、HLS 交还）
-│   │   └── douyin_note.py     # 抖音图文 /note/ 解析器（5MB 有界流、raw_decode、Live Photo）
+│   │   └── douyin_note.py     # 抖音视频与图文统一解析器（免 Cookie 无水印视频、多清晰度、5MB 有界流、Live Photo、BGM）
 │   └── jniLibs/arm64-v8a/     # 可选放置静态 libffmpeg.so（见下方构建步骤）
 ├── ARCHITECTURE.md            # 系统架构图、路由状态机与安全设计矩阵
-└── app/src/test/              # 46 项离线单元测试（23 Kotlin JUnit + 23 Python unittest）
+└── app/src/test/              # 53 项离线单元测试（25 Kotlin JUnit + 28 Python unittest）
 ```
 
 ---
@@ -82,19 +83,23 @@ MediaSaver/
 
 > 构建脚本会自动探测系统环境与常见 Windows Python 3.12 路径；如需手动指定构建用 Python，可传入 `-Pchaquopy.buildPython=/path/to/python3.12` 或设置环境变量 `CHAQUOPY_BUILD_PYTHON`。
 
-### 2. 下载静态 `arm64-v8a` FFmpeg（可选，用于 B 站 DASH 高清混流）
+### 2. 下载 Android NDK 原生 `arm64-v8a` FFmpeg（可选，用于 B 站 / YouTube DASH 高清混流）
 
-仓库通过 `.gitignore` 忽略 50MB 级预编译二进制。如需开启 B 站音视频混流，克隆后执行：
+仓库通过 `.gitignore` 忽略预编译 `.so` 二进制。必须使用 **Android NDK（Bionic）编译的 PIE 可执行文件**（通用桌面 Linux glibc 静态版会被 Android 应用沙箱 `seccomp-bpf` 拦截）。克隆后执行：
 
 ```bash
-curl -fL -o app/src/main/jniLibs/arm64-v8a/libffmpeg.so \
-  https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-arm64
+curl -fL -o /tmp/ffmpeg-android-arm64.zip \
+  https://github.com/husen-hn/ffmpeg-android-binary/releases/download/v2.0.0/arm64-v8a.zip
+unzip -o /tmp/ffmpeg-android-arm64.zip -d /tmp/ffmpeg-android
+cp /tmp/ffmpeg-android/arm64-v8a/bin/ffmpeg  app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+cp /tmp/ffmpeg-android/arm64-v8a/bin/ffprobe app/src/main/jniLibs/arm64-v8a/libffprobe.so
+cp /tmp/ffmpeg-android/arm64-v8a/lib/*.so    app/src/main/jniLibs/arm64-v8a/
 ```
 
 ### 3. 运行单元测试与编译 Debug APK
 
 ```bash
-# 运行 Python 引擎语法检查与 23 项离线单元测试
+# 运行 Python 引擎语法检查与 28 项离线单元测试
 python3 -m py_compile app/src/main/python/*.py
 python3 -m unittest discover -s app/src/test/python -v
 
