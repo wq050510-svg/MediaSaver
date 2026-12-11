@@ -119,6 +119,7 @@ class _FakeRedirectSession:
 class TestRouterAndAdapters(unittest.TestCase):
     def setUp(self):
         router._FFMPEG_VERIFY_CACHE.clear()
+        router._QJS_VERIFY_CACHE.clear()
 
     def test_detect_platform_includes_bili2233_and_aliases(self):
         self.assertEqual(router._detect_platform("https://bili2233.cn/abc123"), "BILIBILI")
@@ -212,6 +213,34 @@ class TestRouterAndAdapters(unittest.TestCase):
         # 1080p should prefer H.264 format_id 299 + m4a audio over vp9 248
         item_1080 = next(i for i in parsed["items"] if "1080p60" in i["quality"])
         self.assertTrue(item_1080["format_id"].startswith("299+bestaudio[ext=m4a]"))
+
+    def test_verify_quickjs_and_cookie_aware_youtube_fallback_clients(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_qjs = os.path.join(tmpdir, "libqjs.so")
+            fake_cookie = os.path.join(tmpdir, "youtube.txt")
+            with open(fake_qjs, "wb") as fp:
+                fp.write(b"fake-qjs")
+            with open(fake_cookie, "w", encoding="utf-8") as fp:
+                fp.write("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\tabc\n")
+
+            fake_proc = mock.Mock(returncode=0, stdout=b"2\n")
+            with mock.patch("subprocess.run", return_value=fake_proc) as run_mock:
+                self.assertTrue(router._verify_quickjs(fake_qjs))
+                self.assertTrue(router._verify_quickjs(fake_qjs))
+                self.assertEqual(run_mock.call_count, 1)
+
+            opts, _ = ytdlp_adapter._build_common_opts(
+                platform="YOUTUBE",
+                cookie_file=fake_cookie,
+                qjs_path=fake_qjs,
+                youtube_fallback_clients=True,
+            )
+            self.assertEqual(opts["js_runtimes"], {"quickjs": {"path": fake_qjs}})
+            self.assertEqual(opts["cookiefile"], fake_cookie)
+            clients = opts["extractor_args"]["youtube"]["player_client"]
+            # Cookie-authenticated fallback must prioritize cookie-capable clients (not android_vr)
+            self.assertIn("tv_downgraded", clients)
+            self.assertNotIn("android_vr", clients)
 
     def test_resolve_short_url_blocks_ssrf_redirect(self):
         fake_session = _FakeRedirectSession([

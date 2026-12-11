@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.Keep
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import com.personal.mediasaver.data.local.CookieStore
 import com.personal.mediasaver.data.local.SettingsDataStore
 import com.personal.mediasaver.domain.model.DownloadEngineResult
 import com.personal.mediasaver.domain.model.EngineHealth
@@ -32,6 +33,7 @@ interface PyCancelToken {
 class MediaEngineBridge(
     private val context: Context,
     private val settingsDataStore: SettingsDataStore,
+    private val cookieStore: CookieStore,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -54,11 +56,15 @@ class MediaEngineBridge(
      * Strictly resolves libffmpeg.so from nativeLibraryDir (Android 10+ W^X compliant).
      * Never checks or executes binaries under filesDir or cacheDir.
      */
-    fun getFfmpegBinaryPath(): String? {
+    fun getFfmpegBinaryPath(): String? = getNativeBinaryPath("libffmpeg.so")
+
+    fun getQuickJsBinaryPath(): String? = getNativeBinaryPath("libqjs.so")
+
+    private fun getNativeBinaryPath(libFileName: String): String? {
         val nativeDir = context.applicationInfo.nativeLibraryDir ?: return null
-        val ffmpegFile = File(nativeDir, "libffmpeg.so")
-        return if (ffmpegFile.exists() && ffmpegFile.isFile && ffmpegFile.canExecute()) {
-            ffmpegFile.absolutePath
+        val binFile = File(nativeDir, libFileName)
+        return if (binFile.exists() && binFile.isFile && binFile.canExecute()) {
+            binFile.absolutePath
         } else {
             null
         }
@@ -66,9 +72,10 @@ class MediaEngineBridge(
 
     suspend fun checkHealth(): EngineHealth = withContext(Dispatchers.IO) {
         val ffmpegPath = getFfmpegBinaryPath().orEmpty()
+        val qjsPath = getQuickJsBinaryPath().orEmpty()
         try {
             val router = ensurePython().getModule("router")
-            val rawJson = router.callAttr("health_check", ffmpegPath).toString()
+            val rawJson = router.callAttr("health_check", ffmpegPath, qjsPath).toString()
             json.decodeFromString<EngineHealth>(rawJson)
         } catch (ce: CancellationException) {
             throw ce
@@ -77,6 +84,8 @@ class MediaEngineBridge(
                 status = "error",
                 ffmpegAvailable = ffmpegPath.isNotBlank(),
                 ffmpegPath = ffmpegPath,
+                quickjsAvailable = qjsPath.isNotBlank(),
+                quickjsPath = qjsPath,
                 errorMessage = ErrorSanitizer.redact(err.stackTraceToString()),
             )
         }
@@ -88,7 +97,9 @@ class MediaEngineBridge(
     ): ParsedMedia = withContext(Dispatchers.IO) {
         val proxySettings = settingsDataStore.getProxySettings()
         val proxyUrl = proxySettings.resolveProxyFor(platform).orEmpty()
+        val cookieFile = cookieStore.getCookieFilePath(platform)
         val ffmpegPath = getFfmpegBinaryPath().orEmpty()
+        val qjsPath = getQuickJsBinaryPath().orEmpty()
 
         val cancelled = AtomicBoolean(false)
         val completionHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
@@ -106,10 +117,11 @@ class MediaEngineBridge(
                 "parse",
                 url,
                 platform.name,
-                "",
+                cookieFile,
                 proxyUrl,
                 ffmpegPath,
                 cancelToken,
+                qjsPath,
             ).toString()
             val parsed = json.decodeFromString<ParsedMedia>(rawJson)
             if (parsed.errorMessage.isNotBlank()) {
@@ -144,7 +156,9 @@ class MediaEngineBridge(
     ): DownloadEngineResult = withContext(Dispatchers.IO) {
         val proxySettings = settingsDataStore.getProxySettings()
         val proxyUrl = proxySettings.resolveProxyFor(platform).orEmpty()
+        val cookieFile = cookieStore.getCookieFilePath(platform)
         val ffmpegPath = getFfmpegBinaryPath().orEmpty()
+        val qjsPath = getQuickJsBinaryPath().orEmpty()
         val indicesJson = if (!selectedIndices.isNullOrEmpty()) {
             json.encodeToString(selectedIndices)
         } else {
@@ -176,13 +190,14 @@ class MediaEngineBridge(
                 url,
                 outputDir.absolutePath,
                 platform.name,
-                "",
+                cookieFile,
                 proxyUrl,
                 ffmpegPath,
                 formatId.orEmpty(),
                 indicesJson,
                 callback,
                 combinedCancelToken,
+                qjsPath,
             ).toString()
             val result = json.decodeFromString<DownloadEngineResult>(rawJson)
             if (result.errorMessage.isNotBlank()) {

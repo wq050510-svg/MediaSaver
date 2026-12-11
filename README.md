@@ -24,7 +24,7 @@ Chaquopy 内置 Python 3.12 双引擎 · Android 10+ W^X 合规 FFmpeg 混流 ·
 | :--- | :---: | :---: | :---: | :--- |
 | **抖音（Douyin）** | ✅（无水印） | ✅ | ✅（图文 `/note/` / 实况） | 支持脏分享文案清洗、防 SSRF 短链追踪、免 Cookie 无水印多清晰度视频提取（含多镜像回退）、图文高清原图、Live Photo 与背景音提取 |
 | **哔哩哔哩（Bilibili）** | ✅ | ✅ | ✅（动态 `/opus/`） | 支持完整链接、短链（`b23.tv` / `bili2233.cn`）与裸 `BV` 号识别；内置 `libffmpeg.so` 时自动混流 DASH 高清音视频为 MP4，支持动态图文解析 |
-| **YouTube** | ✅（最高 4K） | ✅（M4A） | — | 支持 `youtube.com`、`youtu.be`、`m.youtube.com`、`music.youtube.com` 及 Shorts；智能优先 H.264/AAC 混流兼容安卓相册，支持多分辨率选择、仅提音频与客户端回退；可走独立海外分流代理 |
+| **YouTube** | ✅（最高 4K） | ✅（M4A） | — | 支持 `youtube.com`、`youtu.be`、`m.youtube.com`、`music.youtube.com` 及 Shorts；内置 QuickJS (`libqjs.so`) + `yt-dlp-ejs` 完整解锁客户端，支持应用内网页登录 / 导入 `cookies.txt` 解决代理 IP 登录验证，智能优先 H.264/AAC 混流 |
 | **X（Twitter）** | ✅ | — | ✅ | 支持视频、多图推文解析；可走独立海外分流代理 |
 | **Instagram** | ✅ | — | ✅（Carousel / 混合帖） | 支持 Reels、单图与多图轮播解析；可走独立海外分流代理 |
 

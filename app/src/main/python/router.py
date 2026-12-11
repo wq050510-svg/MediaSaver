@@ -36,6 +36,7 @@ _MAX_SHORT_REDIRECT_HOPS = 5
 
 _FFMPEG_CACHE_LOCK = threading.Lock()
 _FFMPEG_VERIFY_CACHE = {}
+_QJS_VERIFY_CACHE = {}
 
 
 def _detect_platform(url):
@@ -189,6 +190,42 @@ def _verify_ffmpeg(ffmpeg_path):
     return ok
 
 
+def _resolve_quickjs_path(ffmpeg_path="", qjs_path=""):
+    if qjs_path and isinstance(qjs_path, str) and os.path.isfile(qjs_path):
+        return qjs_path
+    if ffmpeg_path and isinstance(ffmpeg_path, str):
+        sibling = os.path.join(os.path.dirname(os.path.abspath(ffmpeg_path)), "libqjs.so")
+        if os.path.isfile(sibling):
+            return sibling
+    return ""
+
+
+def _verify_quickjs(qjs_path):
+    if not qjs_path or not isinstance(qjs_path, str):
+        return False
+    with _FFMPEG_CACHE_LOCK:
+        if qjs_path in _QJS_VERIFY_CACHE:
+            return _QJS_VERIFY_CACHE[qjs_path]
+
+    ok = False
+    if os.path.isfile(qjs_path):
+        try:
+            proc = subprocess.run(
+                [qjs_path, "-e", "print(1+1)"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=5,
+                check=False,
+            )
+            ok = proc.returncode == 0 and b"2" in (proc.stdout or b"")
+        except Exception:
+            ok = False
+
+    with _FFMPEG_CACHE_LOCK:
+        _QJS_VERIFY_CACHE[qjs_path] = ok
+    return ok
+
+
 def _clear_output_dir(output_dir):
     if not output_dir or not os.path.isdir(output_dir):
         return
@@ -271,7 +308,7 @@ def _sanitize_format_id_for_engine(engine, format_id, is_fallback=False):
     return ""
 
 
-def _run_parse_engine(engine, url, platform, cookie_file, proxy, ffmpeg_path, cancel_token):
+def _run_parse_engine(engine, url, platform, cookie_file, proxy, ffmpeg_path, cancel_token, qjs_path=""):
     if engine == "gallery":
         return gallery_adapter.parse_gallery(
             url=url,
@@ -293,6 +330,7 @@ def _run_parse_engine(engine, url, platform, cookie_file, proxy, ffmpeg_path, ca
         cookie_file=cookie_file,
         proxy=proxy,
         ffmpeg_path=ffmpeg_path,
+        qjs_path=qjs_path,
         cancel_token=cancel_token,
     )
 
@@ -309,6 +347,7 @@ def _run_download_engine(
     selected_indices,
     progress_callback,
     cancel_token,
+    qjs_path="",
 ):
     if engine == "gallery":
         return gallery_adapter.download_gallery(
@@ -340,6 +379,7 @@ def _run_download_engine(
         cookie_file=cookie_file,
         proxy=proxy,
         ffmpeg_path=ffmpeg_path,
+        qjs_path=qjs_path,
         format_id=format_id,
         selected_indices=selected_indices,
         progress_callback=progress_callback,
@@ -347,7 +387,7 @@ def _run_download_engine(
     )
 
 
-def health_check(ffmpeg_path=""):
+def health_check(ffmpeg_path="", qjs_path=""):
     python_ver = sys.version.split()[0]
     yt_dlp_ver = "未安装"
     gallery_dl_ver = "未安装"
@@ -366,6 +406,8 @@ def health_check(ffmpeg_path=""):
         gallery_dl_ver = f"异常: {common.redact_sensitive_text(str(exc))}"
 
     ffmpeg_ok = _verify_ffmpeg(ffmpeg_path)
+    resolved_qjs = _resolve_quickjs_path(ffmpeg_path=ffmpeg_path, qjs_path=qjs_path)
+    qjs_ok = _verify_quickjs(resolved_qjs)
     return json.dumps({
         "status": "ok",
         "python_version": python_ver,
@@ -374,11 +416,13 @@ def health_check(ffmpeg_path=""):
         "requests_version": requests_ver,
         "ffmpeg_available": ffmpeg_ok,
         "ffmpeg_path": ffmpeg_path if ffmpeg_ok else "",
+        "quickjs_available": qjs_ok,
+        "quickjs_path": resolved_qjs if qjs_ok else "",
         "error_message": "",
     }, ensure_ascii=False)
 
 
-def parse(url, platform="", cookie_file="", proxy="", ffmpeg_path="", cancel_token=None):
+def parse(url, platform="", cookie_file="", proxy="", ffmpeg_path="", cancel_token=None, qjs_path=""):
     resolved_platform = (platform or _detect_platform(url)).upper()
     try:
         common.check_cancelled(cancel_token)
@@ -396,6 +440,8 @@ def parse(url, platform="", cookie_file="", proxy="", ffmpeg_path="", cancel_tok
             resolved_platform = detected_after
 
         verified_ffmpeg = ffmpeg_path if _verify_ffmpeg(ffmpeg_path) else ""
+        resolved_qjs = _resolve_quickjs_path(ffmpeg_path=ffmpeg_path, qjs_path=qjs_path)
+        verified_qjs = resolved_qjs if _verify_quickjs(resolved_qjs) else ""
         engine_chain = _get_engine_chain(resolved_platform, resolved_url)
 
         accepted = None
@@ -410,6 +456,7 @@ def parse(url, platform="", cookie_file="", proxy="", ffmpeg_path="", cancel_tok
                     cookie_file=cookie_file,
                     proxy=proxy,
                     ffmpeg_path=verified_ffmpeg,
+                    qjs_path=verified_qjs,
                     cancel_token=cancel_token,
                 )
             except common.TaskCancelledError:
@@ -449,6 +496,7 @@ def download(
     selected_indices_json="",
     progress_callback=None,
     cancel_token=None,
+    qjs_path="",
 ):
     resolved_platform = (platform or _detect_platform(url)).upper()
     os.makedirs(output_dir, exist_ok=True)
@@ -480,6 +528,8 @@ def download(
 
         common.emit_progress(progress_callback, 5)
         verified_ffmpeg = ffmpeg_path if _verify_ffmpeg(ffmpeg_path) else ""
+        resolved_qjs = _resolve_quickjs_path(ffmpeg_path=ffmpeg_path, qjs_path=qjs_path)
+        verified_qjs = resolved_qjs if _verify_quickjs(resolved_qjs) else ""
         engine_chain = _get_engine_chain(resolved_platform, resolved_url, format_id=format_id)
         audio_only = (format_id or "").strip() in ("bestaudio/best", "dy:bgm_audio")
 
@@ -508,6 +558,7 @@ def download(
                     cookie_file=cookie_file,
                     proxy=proxy,
                     ffmpeg_path=verified_ffmpeg,
+                    qjs_path=verified_qjs,
                     format_id=adapter_format_id,
                     selected_indices=selected_indices,
                     progress_callback=progress_callback,

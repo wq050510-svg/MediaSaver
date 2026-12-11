@@ -2,11 +2,14 @@ package com.personal.mediasaver.ui.settings
 
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -21,8 +25,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VpnKey
@@ -32,10 +40,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -66,12 +76,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.personal.mediasaver.MediaSaverApp
+import com.personal.mediasaver.data.local.CookieStore
 import com.personal.mediasaver.domain.model.AppearanceSettings
 import com.personal.mediasaver.domain.model.EngineHealth
+import com.personal.mediasaver.domain.model.Platform
 import com.personal.mediasaver.domain.model.ProxySettings
 import com.personal.mediasaver.domain.model.ThemeMode
 import com.personal.mediasaver.domain.sanitizer.ErrorSanitizer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,6 +108,46 @@ fun SettingsScreen(
     var engineHealth by remember { mutableStateOf<EngineHealth?>(null) }
     var checkingHealth by remember { mutableStateOf(true) }
     var healthRefreshTick by remember { mutableIntStateOf(0) }
+    val cookieStatuses by app.container.cookieStore.statusFlow.collectAsState(initial = emptyMap())
+    var pendingImportPlatform by remember { mutableStateOf(Platform.YOUTUBE) }
+
+    val loginLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        app.container.cookieStore.refreshStatuses()
+    }
+
+    val importCookieLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val targetPlatform = pendingImportPlatform
+            scope.launch {
+                try {
+                    val rawText = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText()
+                        }.orEmpty()
+                    }
+                    val count = app.container.cookieStore.saveImportedNetscapeText(
+                        platform = targetPlatform,
+                        rawText = rawText,
+                    )
+                    Toast.makeText(
+                        context,
+                        "已导入 $count 条 ${targetPlatform.displayName} Cookie",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } catch (err: Throwable) {
+                    Toast.makeText(
+                        context,
+                        err.message ?: "导入 Cookie 失败",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(proxySettingsState) {
         val loaded = proxySettingsState
@@ -299,7 +353,108 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Engine Diagnostics & FFmpeg Card
+            // 3. Account Cookies Card (YouTube bot-check / Bilibili / X / IG)
+            SettingsCard {
+                SectionTitle(icon = Icons.Rounded.Cookie, title = "账号 Cookie（YouTube / 平台登录）")
+                Text(
+                    text = "用于解决 YouTube 代理 IP 人机验证（Sign in to confirm you're not a bot）及登录受限内容。Cookie 仅保存在本机应用私有目录，不会上传。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                CookieStore.SUPPORTED_COOKIE_PLATFORMS.forEachIndexed { idx, platform ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    val status = cookieStatuses[platform]
+                    val configured = status?.isConfigured == true
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = platform.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Surface(
+                                color = if (configured) {
+                                    MaterialTheme.colorScheme.tertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text(
+                                    text = if (configured) "已配置 (${status!!.cookieCount} 条)" else "未配置",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (configured) {
+                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    loginLauncher.launch(CookieLoginActivity.createIntent(context, platform))
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("网页登录", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    pendingImportPlatform = platform
+                                    importCookieLauncher.launch(arrayOf("text/plain", "*/*"))
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("导入 .txt", maxLines = 1)
+                            }
+                            if (configured) {
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            app.container.cookieStore.clearCookies(platform)
+                                            Toast.makeText(
+                                                context,
+                                                "已清除 ${platform.displayName} Cookie",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "清除 Cookie",
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Engine Diagnostics & FFmpeg Card
             SettingsCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -341,6 +496,16 @@ fun SettingsScreen(
                         ) {
                             EngineMetricTile("gallery-dl", health.galleryDlVersion, Modifier.weight(1f))
                             EngineMetricTile("requests", health.requestsVersion, Modifier.weight(1f))
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            EngineMetricTile(
+                                "QuickJS (YouTube JS)",
+                                if (health.quickjsAvailable) "已就绪" else "未检测到",
+                                Modifier.weight(1f),
+                            )
                         }
 
                         val bannerContainer = if (health.ffmpegAvailable) {

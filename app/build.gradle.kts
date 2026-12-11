@@ -15,8 +15,8 @@ android {
         applicationId = "com.personal.mediasaver"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -77,6 +77,7 @@ chaquopy {
 
         pip {
             install("yt-dlp")
+            install("yt-dlp-ejs")
             install("gallery-dl")
             install("requests")
             install("PySocks")

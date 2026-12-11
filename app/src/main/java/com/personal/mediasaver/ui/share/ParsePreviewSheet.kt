@@ -1,6 +1,9 @@
 package com.personal.mediasaver.ui.share
 
+import android.app.Activity
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -80,6 +84,7 @@ import com.personal.mediasaver.domain.model.Platform
 import com.personal.mediasaver.domain.sanitizer.ErrorSanitizer
 import com.personal.mediasaver.domain.sanitizer.SanitizedLink
 import com.personal.mediasaver.ui.common.ClipboardUtils
+import com.personal.mediasaver.ui.settings.CookieLoginActivity
 import com.personal.mediasaver.ui.theme.platformAccent
 import com.personal.mediasaver.worker.DownloadWorker
 import kotlinx.coroutines.launch
@@ -110,6 +115,14 @@ fun ParsePreviewBottomSheet(
     var selectedQualityIndex by remember(sanitizedLink.cleanUrl, requestId) { mutableIntStateOf(0) }
     val selectedGalleryIndices = remember(sanitizedLink.cleanUrl, requestId) { mutableStateListOf<Int>() }
     var isEnqueuing by remember { mutableStateOf(false) }
+
+    val cookieLoginLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            retryKey++
+        }
+    }
 
     LaunchedEffect(sanitizedLink.cleanUrl, requestId, retryKey, unknownConfirmed) {
         if (!unknownConfirmed) {
@@ -215,8 +228,19 @@ fun ParsePreviewBottomSheet(
 
                 errorMessage.isNotBlank() -> {
                     val safeError = ErrorSanitizer.redact(errorMessage)
+                    val needsCookieAuth = displayPlatform == Platform.YOUTUBE && (
+                        safeError.contains("not a bot", ignoreCase = true) ||
+                            safeError.contains("--cookies", ignoreCase = true) ||
+                            safeError.contains("Sign in to confirm", ignoreCase = true)
+                        )
                     ParseErrorSection(
                         errorMessage = safeError,
+                        needsYoutubeCookieHint = needsCookieAuth,
+                        onOpenYoutubeLogin = {
+                            cookieLoginLauncher.launch(
+                                CookieLoginActivity.createIntent(context, Platform.YOUTUBE)
+                            )
+                        },
                         onCopyError = {
                             ClipboardUtils.copyText(context, "MediaSaver 解析错误日志", safeError)
                             Toast.makeText(context, "已复制脱敏错误日志", Toast.LENGTH_SHORT).show()
@@ -669,6 +693,8 @@ private fun GalleryGridTile(
 @Composable
 private fun ParseErrorSection(
     errorMessage: String,
+    needsYoutubeCookieHint: Boolean = false,
+    onOpenYoutubeLogin: () -> Unit = {},
     onCopyError: () -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
@@ -693,6 +719,34 @@ private fun ParseErrorSection(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.error,
             )
+        }
+
+        if (needsYoutubeCookieHint) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "YouTube 对当前代理节点 IP 触发了登录验证。点击下方登录 YouTube 账号保存 Cookie（或在「设置」中导入 cookies.txt / 切换低风控节点）即可正常解析：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Button(
+                        onClick = onOpenYoutubeLogin,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("登录 YouTube 获取 Cookie 并重试")
+                    }
+                }
+            }
         }
 
         Surface(

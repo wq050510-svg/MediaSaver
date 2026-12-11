@@ -49,6 +49,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.settings.CookieLoginActivity"
+            android:exported="false"
+            android:theme="@style/Theme.MediaSaver" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

@@ -138,6 +138,10 @@ data class EngineHealth(
     val ffmpegAvailable: Boolean = false,
     @SerialName("ffmpeg_path")
     val ffmpegPath: String = "",
+    @SerialName("quickjs_available")
+    val quickjsAvailable: Boolean = false,
+    @SerialName("quickjs_path")
+    val quickjsPath: String = "",
     @SerialName("error_message")
     val errorMessage: String = "",
 )

@@ -234,6 +234,7 @@ def _build_common_opts(
     cookie_file="",
     proxy="",
     ffmpeg_path="",
+    qjs_path="",
     youtube_fallback_clients=False,
 ):
     opts = {
@@ -248,13 +249,21 @@ def _build_common_opts(
         "geo_bypass": True,
     }
 
+    has_cookies = bool(cookie_file and os.path.isfile(cookie_file))
     if platform == "YOUTUBE":
         # Let yt-dlp choose per-client InnerTube headers; sort for Android MP4/H.264/AAC compatibility at best res
         opts["format_sort"] = ["res", "fps", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"]
+        if qjs_path and os.path.isfile(qjs_path):
+            opts["js_runtimes"] = {"quickjs": {"path": qjs_path}}
         if youtube_fallback_clients:
+            fallback_clients = (
+                ["tv_downgraded", "tv", "web_safari", "mweb", "web"]
+                if has_cookies
+                else ["tv_simply", "android_vr", "ios", "android", "tv_downgraded"]
+            )
             opts["extractor_args"] = {
                 "youtube": {
-                    "player_client": ["android_vr", "android", "ios", "mweb"],
+                    "player_client": fallback_clients,
                 }
             }
     else:
@@ -265,7 +274,7 @@ def _build_common_opts(
             headers["Referer"] = "https://www.douyin.com/"
         opts["http_headers"] = headers
 
-    if cookie_file and os.path.isfile(cookie_file):
+    if has_cookies:
         opts["cookiefile"] = cookie_file
     if proxy:
         opts["proxy"] = proxy
@@ -404,7 +413,17 @@ def _extract_quality_items(info, has_ffmpeg, platform):
     return items
 
 
-def _extract_info_with_youtube_retry(url, platform, opts, cookie_file="", proxy="", ffmpeg_path="", download=False, cancel_token=None):
+def _extract_info_with_youtube_retry(
+    url,
+    platform,
+    opts,
+    cookie_file="",
+    proxy="",
+    ffmpeg_path="",
+    qjs_path="",
+    download=False,
+    cancel_token=None,
+):
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             return ydl.extract_info(url, download=download)
@@ -418,6 +437,7 @@ def _extract_info_with_youtube_retry(url, platform, opts, cookie_file="", proxy=
             cookie_file=cookie_file,
             proxy=proxy,
             ffmpeg_path=ffmpeg_path,
+            qjs_path=qjs_path,
             youtube_fallback_clients=True,
         )
         for key in (
@@ -438,12 +458,13 @@ def _extract_info_with_youtube_retry(url, platform, opts, cookie_file="", proxy=
             return ydl.extract_info(url, download=download)
 
 
-def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path="", cancel_token=None):
+def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path="", qjs_path="", cancel_token=None):
     opts, has_ffmpeg = _build_common_opts(
         platform=platform,
         cookie_file=cookie_file,
         proxy=proxy,
         ffmpeg_path=ffmpeg_path,
+        qjs_path=qjs_path,
     )
     opts["skip_download"] = True
 
@@ -456,6 +477,7 @@ def parse_media(url, platform="UNKNOWN", cookie_file="", proxy="", ffmpeg_path="
             cookie_file=cookie_file,
             proxy=proxy,
             ffmpeg_path=ffmpeg_path,
+            qjs_path=qjs_path,
             download=False,
             cancel_token=cancel_token,
         )
@@ -539,6 +561,7 @@ def download_media(
     cookie_file="",
     proxy="",
     ffmpeg_path="",
+    qjs_path="",
     format_id="",
     selected_indices=None,
     progress_callback=None,
@@ -550,6 +573,7 @@ def download_media(
         cookie_file=cookie_file,
         proxy=proxy,
         ffmpeg_path=ffmpeg_path,
+        qjs_path=qjs_path,
     )
 
     clean_format_id = _sanitize_ytdlp_format_id(format_id)
@@ -620,6 +644,7 @@ def download_media(
             cookie_file=cookie_file,
             proxy=proxy,
             ffmpeg_path=ffmpeg_path,
+            qjs_path=qjs_path,
             download=True,
             cancel_token=cancel_token,
         )

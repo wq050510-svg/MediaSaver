@@ -9,6 +9,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.personal.mediasaver.data.engine.MediaEngineBridge
 import com.personal.mediasaver.data.engine.MediaStoreExporter
+import com.personal.mediasaver.data.local.CookieStore
 import com.personal.mediasaver.data.local.DownloadHistoryDao
 import com.personal.mediasaver.data.local.MediaSaverDatabase
 import com.personal.mediasaver.data.local.SettingsDataStore
@@ -36,9 +37,11 @@ class AppContainer(application: Application) {
     val database: MediaSaverDatabase = MediaSaverDatabase.getInstance(application)
     val downloadHistoryDao: DownloadHistoryDao = database.downloadHistoryDao()
     val settingsDataStore: SettingsDataStore = SettingsDataStore(application)
+    val cookieStore: CookieStore = CookieStore(application)
     val engineBridge: MediaEngineBridge = MediaEngineBridge(
         context = application,
         settingsDataStore = settingsDataStore,
+        cookieStore = cookieStore,
     )
     val mediaStoreExporter: MediaStoreExporter = MediaStoreExporter(application)
 }
